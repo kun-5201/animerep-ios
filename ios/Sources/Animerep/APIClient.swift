@@ -7,6 +7,7 @@ enum APIError: LocalizedError {
     case server(code: Int, message: String)
     case loginExpired
     case undecryptable
+    case crypto(String)
     case invalidResponse
     case noHost
 
@@ -16,6 +17,7 @@ enum APIError: LocalizedError {
         case .server(_, let message): return message
         case .loginExpired: return "登录已过期，请重新登录"
         case .undecryptable: return "响应解密失败"
+        case .crypto(let message): return message
         case .invalidResponse: return "服务器返回异常"
         case .noHost: return "无法获取服务器地址，请检查网络"
         }
@@ -242,10 +244,11 @@ final class APIClient: ObservableObject {
         if text.hasPrefix("{") {
             return text
         }
-        guard let plain = AnimerepCrypto.apiDecrypt(text) else {
-            throw APIError.undecryptable
+        do {
+            return try AnimerepCrypto.apiDecrypt(text)
+        } catch {
+            throw APIError.crypto(error.localizedDescription)
         }
-        return plain
     }
 
     /// 请求并解析信封。code != 20000 时按服务端 message 报错；含“登录”字样视为登录过期。
@@ -363,6 +366,57 @@ final class APIClient: ObservableObject {
         guard let data = envelope.data else { throw APIError.invalidResponse }
         currentUser = data
         return data
+    }
+
+    // MARK: - 注册（三步，见 GAP_AUDIT.md §8）
+
+    struct CaptchaData: Decodable {
+        let uuid: String
+        let image_base64: String
+    }
+
+    /// 第 1 步：图形验证码。POST /app/users/captcha，加密 body {"type":"register"}。
+    /// 返回 {uuid, image_base64}，image 是 "data:image/png;base64,..." 的图，
+    /// 用户读图后把答案填进输入框（原 App 是输入框 + 确认，不是点选坐标）。
+    func fetchCaptcha() async throws -> CaptchaData {
+        let encrypted = try encryptedJSON(["type": "register"])
+        let envelope: GEnvelope<CaptchaData> = try await requestEnvelope(
+            path: "/app/users/captcha", method: "POST", encryptedBody: encrypted)
+        guard let data = envelope.data else { throw APIError.invalidResponse }
+        return data
+    }
+
+    /// 第 2 步：发短信/邮箱验证码。POST /app/users/smscode，
+    /// 加密 body {phone|email, enum, type:"reg", uuid, dots}，dots 是用户填的图形验证码答案。
+    func sendSmsCode(account: String, uuid: String, dots: String) async throws {
+        let isEmail = account.contains("@")
+        let body: [String: Any] = [
+            isEmail ? "email" : "phone": account,
+            "enum": isEmail ? 0 : 2,
+            "type": "reg",
+            "uuid": uuid,
+            "dots": dots,
+        ]
+        let encrypted = try encryptedJSON(body)
+        let _: GEnvelope<EmptyData> = try await requestEnvelope(
+            path: "/app/users/smscode", method: "POST", encryptedBody: encrypted)
+    }
+
+    /// 第 3 步：注册。POST /app/users/register，
+    /// 加密 body {phone|email, user_name, smscode, password, enum}。成功后直接用新账号登录。
+    func register(account: String, userName: String, smsCode: String, password: String) async throws -> UserInfo {
+        let isEmail = account.contains("@")
+        let body: [String: Any] = [
+            isEmail ? "email" : "phone": account,
+            "user_name": userName,
+            "smscode": smsCode,
+            "password": password,
+            "enum": isEmail ? 0 : 2,
+        ]
+        let encrypted = try encryptedJSON(body)
+        let _: GEnvelope<EmptyData> = try await requestEnvelope(
+            path: "/app/users/register", method: "POST", encryptedBody: encrypted)
+        return try await login(account: account, password: password)
     }
 
     func logout() {

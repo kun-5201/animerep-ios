@@ -16,7 +16,7 @@
   前 200KB 鉴定为标准 MP4；全程无登录）。
 - **登录与服务端历史未拿真账号实测**：代码按反编译的接口写成，字段与流程见 §4/§5，
   需用户用自己的账号在真机验证；登录失败时 App 直接显示服务端返回的 message。
-- v1.0.0 不做：收藏、评论、弹幕、VIP 购买、任务签到、消息盒子、反馈。见 §6。
+- v1.0.0 不做：收藏、评论、弹幕、VIP 购买、任务签到、消息盒子、反馈。见 §10。
 
 ## 1. 通信约定
 
@@ -101,7 +101,42 @@
   拿不到就走兜底，不再让用户干等几十秒。
 - 待真机验证：蜂窝网上能否进首页（兜底是否生效）；注册表在手机上是否确实不通（原因确认，需用户反馈）。
 
-## 6. v1.0.0 未做
+## 8. 注册（v1.0.1 新增，三步）
+
+- 第 1 步图形验证码：`POST /app/users/captcha`，加密 body `{"type":"register"}`。
+  实测回 20000，data 是 `{uuid, image_base64}`，image 是 `data:image/png;base64,...` 的图
+  （150×40，扭曲字符）。App 去掉前缀后 base64 解码显示；点图换一张（原 App 3 秒内重复获取提示
+  「获取问题过于频繁，请稍后重试！」，App 内同样节流）。
+- 第 2 步发验证码：`POST /app/users/smscode`，加密 body
+  `{phone|email, enum, type:"reg", uuid, dots}`。enum 邮箱 0 / 手机 2（与登录一致）。
+  **dots 是用户读图后填的答案文本**——原 App 验证码组件是输入框 + 「确认」按钮，没有点图的
+  GestureDetector，确认时把输入框文本当 dots 传出；不要按点选坐标做。type 值 "reg" 来自注册页
+  调 verifyCode 的调用点反编译。
+- 第 3 步注册：`POST /app/users/register`，加密 body
+  `{phone|email, user_name, smscode, password, enum}`。成功后 App 直接用新账号调已有 login
+  登录，token 存 Keychain。
+- 每一步失败都显示服务端返回的原样 message；发验证码成功后 60 秒倒计时重发。
+- 待验证：captcha 第 1 步已实测通过；smscode / register 两步没有真手机号可实测，
+  需用户真机用自己的号验证（字段组合按反编译写，type "reg" 与 dots 文本格式已核对）。
+
+## 9. v1.0.1 修复：搜索「响应解密失败」（2026-12-08）
+
+- 现象：v1.0.0 真机搜索“仙逆”报红字「响应解密失败」。
+- 排查结论：密钥材料无误——AnimerepSecrets.swift 里的 sendKey（SPKI，392 字符）与
+  receiveKey（PKCS#8，1624 字符）都是单行字面量、无换行；Python 原样取出能加载成 2048 位
+  RSA 密钥，并当场解开了一条真实搜索响应。原始响应也没问题：实测 3313 字节、无尾换行、只含 1 个点，
+  fetchText 里还 trim 过。所以问题在 Swift 的 apiDecrypt 内部：SecKeyCreateWithData /
+  SecKeyCreateDecryptedData / CCCrypt 其中一步在真机上返回 nil，而这条链在 v1.0.0 只做过编译检查，
+  从没在苹果平台上真正跑通过。
+- 修复：①RSA 私钥加载改三路兜底（PKCS#8 直载 → 剥壳取内层 PKCS#1 DER 再试 →
+  SecItemAdd 导入后取回），结果缓存；②apiDecrypt 改抛带步骤名的错（载荷格式 / 私钥加载 /
+  RSA 解密 / AES 解密 / 文本解码），真机报错直接定位到哪一步，UI 显示步骤名；
+  ③CI 加 Swift 加密自测硬门槛：macOS 机上用同一份 Crypto.swift + AnimerepSecrets.swift 解一段
+  Python 客户端录好的真实加密搜索响应（`ios/CryptoTest/`，fixture + 预期 JSON），
+  另做加解密往返与 PKCS#8 剥壳检查，不过构建失败、不发包。
+- 待真机验证：自测在 macOS 上通过后，真机搜索是否还报错（若还报错，新的步骤名会直接指出哪一步）。
+
+## 10. v1.0.0 未做
 
 - 收藏（`/app/collect`）、评论（`/app/vod_comment/*`）、弹幕（`/app/danmu`）、
   VIP（`/app/vip_price/list|buy`、`/app/vip_ticket/exchange`）、任务签到（`/app/task*`）、

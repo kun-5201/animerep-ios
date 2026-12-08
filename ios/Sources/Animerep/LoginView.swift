@@ -67,11 +67,21 @@ struct LoginView: View {
                     .multilineTextAlignment(.center)
                     .padding(.horizontal)
 
+                NavigationLink("没有账号？去注册") {
+                    RegisterView()
+                }
+                .font(.subheadline)
+                .padding(.top, 4)
+
                 Spacer()
             }
             .padding(.top, 24)
             .navigationTitle("登录")
             .navigationBarTitleDisplayMode(.inline)
+            .onChange(of: api.isLoggedIn) { loggedIn in
+                // 注册页自动登录成功后，登录页也一并退出
+                if loggedIn { dismiss() }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }

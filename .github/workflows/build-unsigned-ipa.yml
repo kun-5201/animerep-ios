@@ -33,6 +33,21 @@ jobs:
           cd ios
           xcodegen generate
 
+      # 加密自测（硬门槛，不过不发包）：v1.0.0 真机搜索报「响应解密失败」，
+      # 密钥与响应经 Python 逐项证实无误，问题在 Swift 的 SecKey 链上。
+      # 这里在 macOS 上用同一份 Crypto.swift + AnimerepSecrets.swift 解一段
+      # Python 客户端录好的真实加密搜索响应，结果必须和预期 JSON 完全一致，
+      # 另做加解密往返与 PKCS#8 剥壳检查。失败则整个构建失败。
+      - name: Crypto self-test (decrypt a recorded real response)
+        run: |
+          xcrun swiftc -o /tmp/animerep-cryptotest \
+            ios/CryptoTest/main.swift \
+            ios/Sources/Animerep/Crypto.swift \
+            ios/Sources/Animerep/AnimerepSecrets.swift
+          /tmp/animerep-cryptotest \
+            ios/CryptoTest/search_response_fixture.txt \
+            ios/CryptoTest/search_response_expected.json
+
       - name: Archive the iOS app (unsigned)
         run: |
           mkdir -p .build
