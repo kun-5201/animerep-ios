@@ -16,18 +16,11 @@ struct CoverImage: View {
             let height = width / aspect
             ZStack {
                 Color(white: 0.12)
-                if let urlString, let url = URL(string: urlString) {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                                .frame(width: width, height: height)
-                                .clipped()
-                        default:
-                            Color(white: 0.12)
-                        }
+                if let urlString {
+                    // v1.0.7：走图片缓存 + 降采样（原来 AsyncImage 无缓存无降采样，
+                    // 一滑就重下重解）。布局、占位都不变。
+                    CachedImage(urlString: urlString, targetWidth: width) {
+                        Color(white: 0.12)
                     }
                     .frame(width: width, height: height)
                     .clipped()

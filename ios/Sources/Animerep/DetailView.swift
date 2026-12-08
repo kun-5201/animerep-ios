@@ -101,6 +101,18 @@ struct DetailView: View {
     var body: some View {
         GeometryReader { screen in
             let size = screen.size
+            // v1.0.7 全屏帧按真窗口尺寸算：原来按导航内容区尺寸（被导航栏/
+            // 标签栏/安全区吃掉一圈），全屏视频只有 723×342pt、偏左留边
+            //（用户 04:31 截图，换算横屏 2170×1026、左右黑边 172/280px）。
+            // 窗口长边 × 短边，中心换算到本视图坐标系。
+            let windowSize = UIScreen.main.bounds.size
+            let fullscreenSize = CGSize(
+                width: max(windowSize.width, windowSize.height),
+                height: min(windowSize.width, windowSize.height))
+            let globalOrigin = screen.frame(in: .global).origin
+            let fullscreenCenter = CGPoint(
+                x: windowSize.width / 2 - globalOrigin.x,
+                y: windowSize.height / 2 - globalOrigin.y)
             ZStack(alignment: .bottom) {
                 bg.ignoresSafeArea()
                 VStack(spacing: 0) {
@@ -125,15 +137,20 @@ struct DetailView: View {
                 }
                 // 唯一的播放器：一直挂在这里；全屏只是状态 + 尺寸 + 软件旋转，
                 // 不建新页面、不重新接 drawable、不重建播放器。
+                // v1.0.7：全屏帧与中心按真窗口尺寸传进去（见 body 开头），
+                // 画面盖满屏幕、居中。
                 PlayerView(
                     session: playerSession,
                     isFullscreen: isPlayerFullscreen,
                     screenSize: size,
                     rotationDegrees: fullscreenRotation,
+                    fullscreenSize: fullscreenSize,
+                    fullscreenCenter: fullscreenCenter,
                     onPlayTapped: { playSelected() },
                     onRequestFullscreen: { enterFullscreen() },
                     onClose: { exitFullscreen() }
                 )
+                .ignoresSafeArea()
                 .zIndex(isPlayerFullscreen ? 100 : 0)
                 if let toast {
                     Text(toast)
@@ -551,16 +568,8 @@ struct DetailView: View {
         HStack(alignment: .top, spacing: 10) {
             ZStack {
                 Color(white: 0.2)
-                if let pic = comment.pic_url, let url = URL(string: pic) {
-                    AsyncImage(url: url) { phase in
-                        if case .success(let image) = phase {
-                            image.resizable().scaledToFill()
-                        } else {
-                            Image(systemName: "person.crop.circle.fill")
-                                .foregroundColor(text3)
-                        }
-                    }
-                } else {
+                // v1.0.7：走图片缓存 + 降采样（36pt 头像不用解原图）。
+                CachedImage(urlString: comment.pic_url, targetWidth: 36) {
                     Image(systemName: "person.crop.circle.fill")
                         .foregroundColor(text3)
                 }

@@ -17,12 +17,41 @@ import MobileVLCKit
 /// 画中画保不住（isPiPSupported = false，按钮自动隐藏）；AirPlay 按钮是独立的
 /// AVRoutePickerView，与引擎无关，保留；后台音频靠 UIBackgroundModes audio +
 /// AVAudioSession，尽量保留，待真机验。
+/// 播放进度（独立小对象，v1.0.7 收小更新作用域）：
+/// 0.25 秒轮询只写这里；只有进度条/时间文字订阅它。PlayerView / DetailView
+/// 的 body 不再每 0.25 秒重算——原来 currentTime/duration 是 VLCPlayer 的
+/// @Published，PlayerView 全页跟着每秒刷 4 次，还顺带每 0.25 秒重新接一次
+/// drawable。进度刷新率不变（还是 0.25 秒），进度条保持顺滑。
+final class PlaybackProgress: ObservableObject {
+    @Published private(set) var currentTime: Double = 0
+    @Published private(set) var duration: Double = 0
+
+    /// 只有变化超过 0.05 秒才发布（暂停时同一数值反复写不再刷订阅者）。
+    func update(currentTime: Double, duration: Double) {
+        if abs(currentTime - self.currentTime) > 0.05 {
+            self.currentTime = currentTime
+        }
+        if abs(duration - self.duration) > 0.05 {
+            self.duration = duration
+        }
+    }
+
+    /// 换源时强制归零（不受 0.05 阈值影响）。
+    func reset() {
+        currentTime = 0
+        duration = 0
+    }
+}
+
 final class VLCPlayer: NSObject, ObservableObject {
     private let mediaPlayer = VLCMediaPlayer()
 
     @Published private(set) var isPlaying = false
-    @Published private(set) var currentTime: Double = 0
-    @Published private(set) var duration: Double = 0
+    /// 播放进度（独立对象，见 PlaybackProgress）：只有进度条/时间文字订阅。
+    /// 其余代码读 currentTime / duration 时走下面两个计算属性，接口不变。
+    let progress = PlaybackProgress()
+    var currentTime: Double { progress.currentTime }
+    var duration: Double { progress.duration }
     @Published private(set) var isBuffering = false
     /// 最近一次加载失败的错误信息（nil = 无错误）。PlayerView 监听它来显示报错与换清晰度。
     @Published private(set) var errorMessage: String?
@@ -68,8 +97,7 @@ final class VLCPlayer: NSObject, ObservableObject {
 
     func load(url: URL, startTime: Double = 0) {
         errorMessage = nil
-        currentTime = 0
-        duration = 0
+        progress.reset()
         pendingSeek = startTime > 0 ? startTime : nil
         mediaPlayer.media = VLCMedia(url: url)
         mediaPlayer.play()
@@ -115,9 +143,10 @@ final class VLCPlayer: NSObject, ObservableObject {
 
     // MARK: - 画面比例
 
-    /// 比例：自动 / 拉伸 / 裁剪（PlayerRatio），按当前方向与容器尺寸算。
-    /// 自动横屏铺满、竖屏等比；手动拉伸/裁剪不受方向影响。videoRatio 始终是
-    /// 唯一事实来源，每次现算，所以比例按钮与面板上显示的模式永远和实际生效的一致。
+    /// 比例：自动 / 铺满 / 适应 / 拉伸（PlayerRatio），按当前方向与容器尺寸算。
+    /// 自动横屏铺满、竖屏等比；铺满裁切盖满画框（无黑边）；适应整部完整显示；
+    /// 拉伸强制拉满画框。videoRatio 始终是唯一事实来源，每次现算，所以比例按钮
+    /// 与面板上显示的模式永远和实际生效的一致。
     func setVideoRatio(_ ratio: PlayerRatio, isLandscape: Bool) {
         videoRatio = ratio
         self.isLandscape = isLandscape
@@ -147,24 +176,26 @@ final class VLCPlayer: NSObject, ObservableObject {
             setCropGeometry(nil)
             return
         }
-        // 画面比例 / 裁剪都按容器宽高比给：fill（裁剪）= 把视频裁成容器比例铺满，
-        // stretch（拉伸）= 把视频强制拉成容器比例。
-        let aspect = aspectString(for: drawableSize)
-        switch videoRatio {
-        case .auto:
-            if isLandscape {
-                setCropGeometry(aspect)
-                setAspectRatio(nil)
-            } else {
-                setCropGeometry(nil)
-                setAspectRatio(nil)
+        // 生效模式：自动在横屏铺满、竖屏适应；铺满/适应/拉伸按字面意思。
+        // 画面比例 / 裁剪都按容器宽高比给：铺满 = 把视频裁成容器比例盖满
+        // 画框（无黑边），拉伸 = 把视频强制拉成容器比例，适应 = 整部完整显示。
+        let effective: PlayerRatio = {
+            switch videoRatio {
+            case .auto: return isLandscape ? .fill : .fit
+            case .fill, .fit, .stretch: return videoRatio
             }
+        }()
+        let aspect = aspectString(for: drawableSize)
+        switch effective {
+        case .fill:
+            setCropGeometry(aspect)
+            setAspectRatio(nil)
+        case .fit, .auto:
+            setCropGeometry(nil)
+            setAspectRatio(nil)
         case .stretch:
             setCropGeometry(nil)
             setAspectRatio(aspect)
-        case .crop:
-            setCropGeometry(aspect)
-            setAspectRatio(nil)
         }
     }
 
@@ -214,15 +245,18 @@ final class VLCPlayer: NSObject, ObservableObject {
         // time / length 在 Swift 里是非可选 VLCTime（不是可选，别加 ?）。
         let ms = mediaPlayer.time.intValue
         let seconds = Double(ms) / 1000
-        if seconds.isFinite, seconds >= 0 {
-            currentTime = seconds
-        }
+        var newDuration = progress.duration
         if let length = mediaPlayer.media?.length.intValue, length > 0 {
-            duration = Double(length) / 1000
-        } else if mediaPlayer.position > 0, currentTime > 0 {
+            newDuration = Double(length) / 1000
+        } else if mediaPlayer.position > 0, progress.currentTime > 0 {
             // 媒体时长还没读到时，用 当前时间 / 播放进度 推算。
-            duration = currentTime / Double(mediaPlayer.position)
+            newDuration = progress.currentTime / Double(mediaPlayer.position)
         }
+        // 只写进度对象（带 0.05 秒变化阈值）：进度条/时间文字才订阅它，
+        // PlayerView 全页不再跟着每 0.25 秒重算。
+        progress.update(
+            currentTime: (seconds.isFinite && seconds >= 0) ? seconds : progress.currentTime,
+            duration: newDuration)
     }
 
     // MARK: - 画中画
@@ -305,7 +339,10 @@ struct VLCDrawableView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: VLCDrawableContainerView, context: Context) {
-        player.attachDrawable(uiView)
+        // v1.0.7：不要在这里重新接 drawable——原来 PlayerView 每 0.25 秒
+        // 重算一次就调一次 attachDrawable，VLC 反复重接画面。drawable 只在
+        // makeUIView 接一次；这里只同步尺寸变化（guard 住不变的尺寸）。
+        player.drawableSizeChanged(uiView.bounds.size)
     }
 }
 

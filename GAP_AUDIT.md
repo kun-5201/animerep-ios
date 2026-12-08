@@ -1037,3 +1037,96 @@
   dist/animerep.ipa，SHA256 已验，等主助手发下载链接。
   另注意：push_all 会传整个项目目录（含 dist/），推源码前先把
   dist/animerep.ipa 移走，验完包再放回。
+
+## 17. v1.0.7 改版（2026-12-09，用户 04:30 报很卡 + 04:31–04:33 全屏/比例；一次编译、只发一个 IPA）
+
+- 用户真机报：
+  1. 软件很卡（没说是哪个页面）。
+  2. v1.0.6 全屏还是铺不满：1206×2622 竖屏截图，换算横屏视角
+     2622×1206，视频区只有 2170×1026，左黑边 172px、右黑边 280px、
+     底部 180px 黑条，画面偏左；v1.0.6 声称的左右零黑边真机不成立。
+  3. 比例按钮：点比例只能调视频里面的比例，不能调节播放器的比例——
+     现在只改 VLC 内部比例，画框本身不铺满，怎么点都有黑边。
+
+### 17.1 卡顿卡点 1：封面图无缓存、无降采样
+
+- 根因：CoverImage 直接用 AsyncImage（无缓存），首页 8 个推荐分区 × 10 张
+  卡 + 全部视频/搜索/历史到处都是封面；一滑动就重新下载、重新解码，
+  主线程解码大图，滑动必卡。
+- 改法（ImageCache.swift 新文件）：内存 NSCache（120MB/300 张）+
+  URLSession 自带 URLCache（内存 100MB、磁盘 500MB，持久）+ 按显示尺寸
+  降采样（CGImageSource 缩略图，后台解码，不解原图全尺寸）；目标宽按
+  120pt 分档，同 URL 在途请求去重。CoverImage、详情页评论头像（36pt）、
+  我的页头像（52pt）都改走 CachedImage。图片源、占位样式、先文字后封面
+  的规则都不动。
+
+### 17.2 卡顿卡点 2：进度 0.25 秒一轮询，全页跟着刷
+
+- 根因：VLCPlayer 的 pollTimer 每 0.25 秒写 @Published currentTime/
+  duration；PlayerView 全页（播放器 + 控制层 + 面板）每秒重算 4 次，
+  还顺带每 0.25 秒调一次 attachDrawable 重新接画面。
+- 改法：进度拆成独立小对象 PlaybackProgress（VLCPlayer.progress），
+  0.25 秒轮询只写它，带 0.05 秒变化阈值（暂停时不刷）；只有 SeekSlider /
+  PlayerSeekBar / 时间文字（抽成 PlayerTimeLabel）订阅它，PlayerView /
+  DetailView 的 body 不再跟进度刷。进度刷新率不变（还是 0.25 秒），
+  进度条保持顺滑。VLCDrawableView.updateUIView 不再重新接 drawable，
+  只同步尺寸变化（drawable 只在 makeUIView 接一次）。
+- 弹幕 tick：0.3 秒定时器本来就只改 DanmuEngine（只有弹幕层订阅），
+  作用域已经收小，不动。
+
+### 17.3 顺带核查（只动有实据的点）
+
+- 玻璃效果（Glass.swift）：39 处调用，大多是小 chips/pills，面板级玻璃
+  不在滚动列表里；没有不改外观就能省的点，不动（外观设计是用户定的）。
+- 首页轮播：CarouselPlayerManager 只播当前页、离页 pauseAll，同一时间
+  只有一路 HEVC 解码；不动。
+- VLC 硬解：代码里只有 videoAspectRatio / videoCropGeometry（libvlc
+  vout 层视口设置），没加任何视频滤镜/反交错，VideoToolbox 硬解还在；
+  4K hev1 是 ffmpeg 软解（设计如此，v1.0.4 已记）。不动。
+
+### 17.4 全屏还是铺不满（根因：帧尺寸来源错了）
+
+- 根因：DetailView 的 GeometryReader 量的是导航内容区尺寸（被导航栏/
+  标签栏/安全区吃掉一圈），PlayerView 的全屏帧按这个缩水尺寸算——
+  全屏视频只有 723×342pt、偏左。不是旋转角度问题，不要只改角度。
+- 改法：全屏帧与中心按真窗口尺寸算（UIScreen.main.bounds 长边 × 短边，
+  中心用 GeometryReader 的 global 原点换算到本视图坐标系），经
+  PlayerView 的 fullscreenSize / fullscreenCenter 传进去；
+  PlayerView 加 .ignoresSafeArea()。内嵌尺寸、旋转逻辑、MineView 全屏
+  cover（本来就是真全屏）都不动。
+
+### 17.5 比例按钮（控制画框填充方式）
+
+- 根因：原来比例按钮只改 VLC 内部视频比例（在已有画框里拉伸/裁切），
+  画框本身不铺满，怎么点都有黑边。
+- 改法：PlayerRatio 改成画框填充方式——自动 / 铺满 / 适应 / 拉伸。
+  自动：全屏铺满、竖屏适应；铺满：视频裁切盖满画框（无黑边）；
+  适应：整部完整显示；拉伸：强制拉满画框。默认全屏就是铺满
+  （自动在横屏时按铺满算）。面板选项由 allCases 自动带出。
+
+### 17.6 待真机验证（均未验证，只做了静态核对 + CI）
+
+- 首页滑动、详情页播放、切集、全屏进出是否还卡；封面二次滑动是否
+  不再重新下载（缓存命中）。
+- 横屏全屏视频贴满四边、左右零黑边、画面居中、点全屏能放大、横屏有
+  画面、点返回回内嵌不断播；比例按钮每档点按后黑边/裁切有可见变化，
+  铺满档无黑边。
+
+### 17.7 构建记录（v1.0.7，待填）
+
+- Actions run（commit），8 步全绿一次成功（XcodeGen、pod install 装
+  MobileVLCKit 3.7.5、加密自测、archive、verify、打包、上传），无构建失败。
+- 交付物 v1.0.7（build 8）：IPA 大小，SHA256，包名 com.kun5201.animerep，
+  显示名 limi，1.0.7 build 8，iOS 16.2+，arm64，未签名；
+  MobileVLCKit.framework 已嵌进包里。
+- 独立验包（下载 CI artifact 核对）：Info.plist 的 bundle、显示名 limi、
+  版本、build、最低 iOS 全对；bundle 内含 carousel1–4.mp4、
+  feedback-qq-group.jpg，无 player.html；AppIcon60x60@2x.png 解码
+  （CgBI）后与白底 AN6 的 icon-120.png 像素完全一致、四角纯白；
+  二进制含兜底 host `bkbfdm.cenmo.fun`、VLCMediaPlayer、PlayerSession、
+  login/register/smscode/captcha/history/detail/search 接口字面量、
+  AES/SecKey/RSA/Authentication、“解密”字节，无 workers.dev/
+  limi-auth/cloudflare/WebPlayerView/player.html；CI 加密自测通过。
+- 交付卡点（与 v1.0.4–v1.0.6 同）：IPA 42.7MB 超过 GitHub API 能进仓库的
+  上限（422），Release 附件也发不出去；IPA 在本地
+  dist/animerep.ipa，SHA256 已验，等主助手发下载链接。

@@ -39,40 +39,50 @@ func formatPlayerTime(_ seconds: Double) -> String {
     return String(format: "%02d:%02d", m, sec)
 }
 
-/// 视频比例：自动 / 拉伸 / 裁剪。
+/// 视频比例（画框填充方式）：自动 / 铺满 / 适应 / 拉伸。
 ///
 /// 自动按方向自适应（v1.0.4）：横屏全屏时铺满（裁边、不拉伸、不变形；
 /// 2.35:1 视频在 19.5:9 屏上左右各裁约 4%），竖屏保持等比适应
-///（按宽度正常显示）。手动选的拉伸/裁剪不受方向影响，按用户选法来。
+///（按宽度正常显示）。铺满 = 视频裁切盖满画框（无黑边）；适应 = 整部
+/// 视频完整显示（有黑边也认）；拉伸 = 强制拉成画框比例。
 /// 映射到 VLC 的画面比例 / 裁剪在 VLCPlayer.setVideoRatio 里；
 /// videoRatio 始终是唯一事实来源，每次现算，所以比例按钮与面板上显示的
 /// 模式永远和实际生效的一致。
 enum PlayerRatio: String, CaseIterable {
     case auto = "自动"
+    case fill = "铺满"
+    case fit = "适应"
     case stretch = "拉伸"
-    case crop = "裁剪"
 }
 
 // MARK: - 进度条（播放/暂停 + 时间 + 可拖动 seek，竖屏/横屏/轮播播放器共用）
 
 /// 可拖动的进度滑杆（只有滑杆本身）：拖动时只改本地 scrubValue（不跟播放进度打架），
 /// 松手才 seek。横屏底部栏与竖屏控制条共用这一份 seek 逻辑。
+/// v1.0.7：只订阅进度对象（PlaybackProgress）——0.25 秒进度只刷这个滑杆，
+/// 不带动整个播放器重算；seek 操作仍走 player。
 struct SeekSlider: View {
-    @ObservedObject var player: VLCPlayer
+    @ObservedObject private var progress: PlaybackProgress
+    private let player: VLCPlayer
     @State private var isScrubbing = false
     @State private var scrubValue: Double = 0
+
+    init(player: VLCPlayer) {
+        self.player = player
+        self._progress = ObservedObject(wrappedValue: player.progress)
+    }
 
     var body: some View {
         Slider(
             value: Binding(
-                get: { isScrubbing ? scrubValue : player.currentTime },
+                get: { isScrubbing ? scrubValue : progress.currentTime },
                 set: { scrubValue = $0 }
             ),
-            in: 0...max(player.duration, 1),
+            in: 0...max(progress.duration, 1),
             onEditingChanged: { editing in
                 if editing {
                     isScrubbing = true
-                    scrubValue = player.currentTime
+                    scrubValue = progress.currentTime
                 } else {
                     isScrubbing = false
                     player.seek(to: scrubValue)
@@ -84,8 +94,16 @@ struct SeekSlider: View {
 }
 
 /// 播放/暂停 + 时间 + 进度滑杆（一行），竖屏控制条与轮播播放器用。
+/// v1.0.7：时间与滑杆只订阅进度对象；播放/暂停图标仍跟 player 的 isPlaying
+///（状态变化才发布，不跟进度刷）。
 struct PlayerSeekBar: View {
-    @ObservedObject var player: VLCPlayer
+    @ObservedObject private var progress: PlaybackProgress
+    @ObservedObject private var player: VLCPlayer
+
+    init(player: VLCPlayer) {
+        self._player = ObservedObject(wrappedValue: player)
+        self._progress = ObservedObject(wrappedValue: player.progress)
+    }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -98,11 +116,20 @@ struct PlayerSeekBar: View {
                     .frame(width: 32, height: 32)
             }
             .buttonStyle(.plain)
-            Text("\(formatPlayerTime(player.currentTime))/\(formatPlayerTime(player.duration))")
-                .font(.animerepMono(size: AnimerepTokens.size12))
-                .foregroundColor(Color.white.opacity(0.92))
+            PlayerTimeLabel(progress: progress)
             SeekSlider(player: player)
         }
+    }
+}
+
+/// 时间文字（只订阅进度对象）：0.25 秒进度只刷这一小块，不带动整个播放器重算。
+struct PlayerTimeLabel: View {
+    @ObservedObject var progress: PlaybackProgress
+
+    var body: some View {
+        Text("\(formatPlayerTime(progress.currentTime))/\(formatPlayerTime(progress.duration))")
+            .font(.animerepMono(size: AnimerepTokens.size12))
+            .foregroundColor(Color.white.opacity(0.92))
     }
 }
 

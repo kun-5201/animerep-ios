@@ -160,18 +160,8 @@ struct MineView: View {
     private func avatarView(urlString: String?) -> some View {
         ZStack {
             Color(white: 0.12)
-            if let urlString, let url = URL(string: urlString) {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                    default:
-                        Image(systemName: "person.crop.circle.fill")
-                            .font(.system(size: 52))
-                            .foregroundColor(.secondary)
-                    }
-                }
-            } else {
+            // v1.0.7：走图片缓存 + 降采样（52pt 头像不用解原图）。
+            CachedImage(urlString: urlString, targetWidth: 52) {
                 Image(systemName: "person.crop.circle.fill")
                     .font(.system(size: 52))
                     .foregroundColor(.secondary)

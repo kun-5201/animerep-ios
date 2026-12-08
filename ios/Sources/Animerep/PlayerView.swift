@@ -308,6 +308,11 @@ struct PlayerView: View {
     /// 全屏旋转角度（+90 或 -90，详情页按设备物理方向维护；
     /// MineView 进页时取一次 fullscreenRotationDegrees()）。
     let rotationDegrees: Double
+    /// 全屏帧与中心（详情页按真窗口尺寸算好传进来；不传时按 screenSize
+    /// 长边 × 短边、中心取 screenSize 中心——MineView 全屏 cover 就是
+    /// 真全屏，沿用旧算法）。
+    let fullscreenSize: CGSize?
+    let fullscreenCenter: CGPoint?
     /// 独立全屏播放（MineView 下载）进页就播的集；详情页内嵌不走这里，
     /// 详情页自己调 session.play()。
     let initialPlay: (group: PlayGroup, part: String, startTime: Double)?
@@ -337,6 +342,8 @@ struct PlayerView: View {
         isFullscreen: Bool,
         screenSize: CGSize,
         rotationDegrees: Double = 90,
+        fullscreenSize: CGSize? = nil,
+        fullscreenCenter: CGPoint? = nil,
         initialPlay: (group: PlayGroup, part: String, startTime: Double)? = nil,
         stopOnDisappear: Bool = false,
         onPlayTapped: (() -> Void)? = nil,
@@ -348,6 +355,8 @@ struct PlayerView: View {
         self.isFullscreen = isFullscreen
         self.screenSize = screenSize
         self.rotationDegrees = rotationDegrees
+        self.fullscreenSize = fullscreenSize
+        self.fullscreenCenter = fullscreenCenter
         self.initialPlay = initialPlay
         self.stopOnDisappear = stopOnDisappear
         self.onPlayTapped = onPlayTapped
@@ -361,8 +370,13 @@ struct PlayerView: View {
     private var isLandscape: Bool { isFullscreen }
     /// 全屏帧：横屏全屏尺寸（长边 × 短边，盖满屏幕、左右零黑边）；
     /// 内嵌：宽度 × 16:9。
+    /// v1.0.7：全屏帧优先用详情页传进来的真窗口尺寸——原来按导航内容区
+    /// 尺寸算，被导航栏/标签栏/安全区吃掉一圈，全屏视频只有 723×342pt、
+    /// 偏左留边（用户 04:31 截图）；不传时退回旧算法（MineView 全屏 cover
+    /// 本来就是真全屏）。
     private var frameSize: CGSize {
         if isFullscreen {
+            if let fullscreenSize { return fullscreenSize }
             return CGSize(
                 width: max(screenSize.width, screenSize.height),
                 height: min(screenSize.width, screenSize.height))
@@ -373,9 +387,11 @@ struct PlayerView: View {
     private var rotation: Double {
         isFullscreen && !interfaceIsLandscape ? rotationDegrees : 0
     }
-    /// 中心：全屏时屏幕中心；内嵌时页面顶部。
+    /// 中心：全屏时屏幕中心（v1.0.7：详情页按真窗口中心换算进来，
+    /// 原来按导航内容区中心，画面偏左）；内嵌时页面顶部。
     private var center: CGPoint {
         if isFullscreen {
+            if let fullscreenCenter { return fullscreenCenter }
             return CGPoint(x: screenSize.width / 2, y: screenSize.height / 2)
         }
         return CGPoint(x: screenSize.width / 2, y: screenSize.width * 9 / 32)
@@ -714,9 +730,8 @@ struct PlayerView: View {
                             .frame(width: 44, height: 34)
                             .opacity(session.nextPart == nil ? 0.35 : 1)
                             .disabled(session.nextPart == nil)
-                            Text("\(formatPlayerTime(player.currentTime))/\(formatPlayerTime(player.duration))")
-                                .font(.animerepMono(size: AnimerepTokens.size12))
-                                .foregroundColor(Color.white.opacity(0.92))
+                            // v1.0.7：时间文字只订阅进度对象，不带动全页重算。
+                            PlayerTimeLabel(progress: player.progress)
                                 .padding(.horizontal, 6)
                             Spacer()
                             controlTextButton(
