@@ -290,30 +290,22 @@ extension VLCPlayer: VLCMediaPlayerDelegate {
 
 /// VLC 画面层：VLCMediaPlayer 的 drawable 必须是一个真实 UIView；容器
 /// layoutSubviews 时把尺寸回传给 player（fill 模式要按容器宽高比重算裁剪）。
-/// 横屏时 PlayerView 用外层 GeometryReader 的 proxy 尺寸给画面区显式定宽高，
-/// 保证 drawable 真正满屏（v1.0.3 的 AVPlayerLayer 在 VStack 里拿不到尺寸，
-/// 横屏只占屏宽 31%，就是 v1.0.4 换 VLC 的原因）。
+/// v1.0.6：一个会话只有一个 drawable 容器（PlayerView 在详情页里只挂一份，
+/// 全屏只是状态 + 尺寸 + 软件旋转），所以这里不再设 isActive 门——
+/// v1.0.5 的门是黑屏的根因之一：内嵌与全屏两个容器来回抢 drawable，
+/// 交接时画面丢了（横屏一直黑）。现在容器从不换，画面不会丢。
 struct VLCDrawableView: UIViewRepresentable {
     let player: VLCPlayer
-    /// v1.0.5：内嵌 + 全屏同时挂着时，只让当前显示的那一个接 drawable——
-    /// 否则内嵌视图的 updateUIView 会把画面抢回藏在全屏后面的内嵌层，
-    /// 全屏变黑。isActive 翻转时 updateUIView 必调（它是 representable
-    /// 的输入），翻回 true 就重新接上，不用重建 UIView。
-    var isActive: Bool = true
 
     func makeUIView(context: Context) -> VLCDrawableContainerView {
         let view = VLCDrawableContainerView()
         view.onLayout = { [weak player] size in player?.drawableSizeChanged(size) }
-        if isActive {
-            player.attachDrawable(view)
-        }
+        player.attachDrawable(view)
         return view
     }
 
     func updateUIView(_ uiView: VLCDrawableContainerView, context: Context) {
-        if isActive {
-            player.attachDrawable(uiView)
-        }
+        player.attachDrawable(uiView)
     }
 }
 

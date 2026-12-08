@@ -126,14 +126,19 @@ struct MineView: View {
             }
             .fullScreenCover(item: $playDownloadItem) { item in
                 if let session = downloadSession {
-                    PlayerView(
-                        session: session,
-                        mode: .fullscreen,
-                        isActive: true,
-                        initialPlay: (group: item.group, part: item.part, startTime: 0),
-                        stopOnDisappear: true,
-                        onClose: { playDownloadItem = nil }
-                    )
+                    GeometryReader { proxy in
+                        PlayerView(
+                            session: session,
+                            isFullscreen: true,
+                            screenSize: proxy.size,
+                            rotationDegrees: fullscreenRotationDegrees(),
+                            initialPlay: (group: item.group, part: item.part, startTime: 0),
+                            stopOnDisappear: true,
+                            onClose: { playDownloadItem = nil }
+                        )
+                    }
+                    .ignoresSafeArea()
+                    .statusBar(hidden: true)
                 }
             }
             .confirmationDialog(

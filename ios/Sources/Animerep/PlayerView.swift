@@ -277,28 +277,37 @@ final class PlayerSession: ObservableObject {
     }
 }
 
-/// 播放器呈现层：同一个 PlayerSession 的两个形态（MobileVLCKit，v1.0.4 起）。
-///
-/// - .embedded：详情页顶部内嵌（16:9），未播时是封面 + 中央播放键；
-///   播起来是迷你控制层（播放/暂停、进度条、投屏、全屏按钮）。
-/// - .fullscreen：全屏页（v1.0.4 的样子），横屏自定义控制条 + 竖屏分集栏。
-/// 引擎与解析状态都在 session 里，两个形态共用一个 VLCPlayer——
-/// 全屏进出不重建、不重新解析、不丢进度。首页轮播仍走 AVPlayer，不动。
-enum PlayerMode {
-    case embedded
-    case fullscreen
+/// 全屏旋转方向：按设备当前物理方向定；竖屏/未知时默认 +90°（顺时针转）。
+/// 方向锁定只锁界面旋转，不锁物理方向上报，所以锁定开着也能定方向。
+func fullscreenRotationDegrees() -> Double {
+    switch UIDevice.current.orientation {
+    case .landscapeLeft: return -90
+    case .landscapeRight: return 90
+    default: return 90
+    }
 }
 
+/// 播放器呈现层（MobileVLCKit，v1.0.4 起；v1.0.6 改成原版全屏做法）。
+///
+/// 只有一个形态、一个画面：PlayerView 在详情页里只挂一份，全屏只是
+/// 状态（isFullscreen）——同个 PlayerSession、同个 VLCPlayer、同个
+/// drawable 容器。进全屏时不建新页面、不重新接 drawable、不重建播放器，
+/// 只是把这个视图换成横屏尺寸并软件旋转 ±90°（方向锁定开着也转得动，
+/// 因为不依赖系统转方向）；出全屏变回来。首页轮播仍走 AVPlayer，不动。
 struct PlayerView: View {
     @ObservedObject var session: PlayerSession
     @ObservedObject private var player: VLCPlayer
     @StateObject private var api = APIClient.shared
     @StateObject private var downloads = DownloadStore.shared
 
-    let mode: PlayerMode
-    /// 只有当前显示的那个形态接 drawable（内嵌 + 全屏同时挂着时，
-    /// 不活动的那个不抢画面——见 VLCPlayer.swift 的 VLCDrawableView）。
-    let isActive: Bool
+    /// 全屏状态（详情页 isPlayerFullscreen；MineView 下载播放恒为 true）。
+    let isFullscreen: Bool
+    /// 父级 GeometryReader 给的尺寸（详情页内容区 / MineView 全屏 cover）；
+    /// 全屏帧与位置都按它算。
+    let screenSize: CGSize
+    /// 全屏旋转角度（+90 或 -90，详情页按设备物理方向维护；
+    /// MineView 进页时取一次 fullscreenRotationDegrees()）。
+    let rotationDegrees: Double
     /// 独立全屏播放（MineView 下载）进页就播的集；详情页内嵌不走这里，
     /// 详情页自己调 session.play()。
     let initialPlay: (group: PlayGroup, part: String, startTime: Double)?
@@ -308,11 +317,10 @@ struct PlayerView: View {
     let onPlayTapped: (() -> Void)?
     /// 内嵌迷你控制层的全屏按钮点按（详情页进全屏）。
     let onRequestFullscreen: (() -> Void)?
-    /// 全屏页的关闭/返回点按（详情页回内嵌；MineView 关掉播放）。
+    /// 全屏返回点按（详情页回内嵌；MineView 关掉播放）。
     let onClose: (() -> Void)?
 
-    // 控制层状态（横屏自定义控制条 + 竖屏迷你控制条共用；两个形态各一份）。
-    @State private var isLandscape = false
+    // 控制层状态（横屏自定义控制条 + 竖屏迷你控制条共用）。
     @State private var barsVisible = true
     @State private var hideBarsTask: Task<Void, Never>?
     @State private var locked = false
@@ -326,8 +334,9 @@ struct PlayerView: View {
 
     init(
         session: PlayerSession,
-        mode: PlayerMode,
-        isActive: Bool = true,
+        isFullscreen: Bool,
+        screenSize: CGSize,
+        rotationDegrees: Double = 90,
         initialPlay: (group: PlayGroup, part: String, startTime: Double)? = nil,
         stopOnDisappear: Bool = false,
         onPlayTapped: (() -> Void)? = nil,
@@ -336,8 +345,9 @@ struct PlayerView: View {
     ) {
         self.session = session
         self._player = ObservedObject(wrappedValue: session.player)
-        self.mode = mode
-        self.isActive = isActive
+        self.isFullscreen = isFullscreen
+        self.screenSize = screenSize
+        self.rotationDegrees = rotationDegrees
         self.initialPlay = initialPlay
         self.stopOnDisappear = stopOnDisappear
         self.onPlayTapped = onPlayTapped
@@ -345,143 +355,96 @@ struct PlayerView: View {
         self.onClose = onClose
     }
 
-    var body: some View {
-        Group {
-            if mode == .embedded {
-                embeddedPlayer
-            } else {
-                fullscreenPlayer
-            }
+    /// 界面本身是不是横屏（方向锁定关着、用户转了手机时）。
+    private var interfaceIsLandscape: Bool { screenSize.width > screenSize.height }
+    /// 横屏 = 全屏（不管界面转没转过去，全屏永远按横屏控制与裁剪）。
+    private var isLandscape: Bool { isFullscreen }
+    /// 全屏帧：横屏全屏尺寸（长边 × 短边，盖满屏幕、左右零黑边）；
+    /// 内嵌：宽度 × 16:9。
+    private var frameSize: CGSize {
+        if isFullscreen {
+            return CGSize(
+                width: max(screenSize.width, screenSize.height),
+                height: min(screenSize.width, screenSize.height))
         }
-        .onChange(of: player.isPlaying) { playing in
-            if playing {
-                resetHideBarsTimer()
-            } else {
-                hideBarsTask?.cancel()
-                barsVisible = true
-            }
+        return CGSize(width: screenSize.width, height: screenSize.width * 9 / 16)
+    }
+    /// 全屏旋转：界面已是横屏时不用转；界面还是竖屏时软件转 ±90°。
+    private var rotation: Double {
+        isFullscreen && !interfaceIsLandscape ? rotationDegrees : 0
+    }
+    /// 中心：全屏时屏幕中心；内嵌时页面顶部。
+    private var center: CGPoint {
+        if isFullscreen {
+            return CGPoint(x: screenSize.width / 2, y: screenSize.height / 2)
         }
-        .overlay(alignment: .bottom) {
-            if let toast = session.toastMessage {
-                Text(toast)
-                    .font(.animerepBody(size: AnimerepTokens.size14))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(Color.black.opacity(0.8), in: Capsule())
-                    .padding(.bottom, isLandscape ? 96 : 24)
-            }
-        }
+        return CGPoint(x: screenSize.width / 2, y: screenSize.width * 9 / 32)
     }
 
-    // MARK: - 内嵌形态（详情页顶部，16:9）
-
-    private var embeddedPlayer: some View {
-        playerArea(containerWidth: 0)
-            .frame(maxWidth: .infinity)
-            .aspectRatio(16.0 / 9.0, contentMode: .fit)
-            .background(Color.black)
+    var body: some View {
+        playerArea(containerWidth: frameSize.width)
+            .frame(width: frameSize.width, height: frameSize.height)
+            .rotationEffect(.degrees(rotation))
+            .position(x: center.x, y: center.y)
             .contentShape(Rectangle())
             .onTapGesture { handlePlayerTap() }
-            .onAppear { applyVideoRatio() }
-            .onChange(of: isActive) { active in
-                // 全屏回来：画面回到内嵌层，比例按竖屏等比重算
-                //（全屏横屏铺满的裁剪不能带回内嵌）。
-                if active { applyVideoRatio() }
-            }
-    }
-
-    // MARK: - 全屏形态（v1.0.4 的全屏页）
-
-    private var fullscreenPlayer: some View {
-        GeometryReader { proxy in
-            NavigationStack {
-                VStack(spacing: 0) {
-                    playerArea(containerWidth: proxy.size.width)
-                    // 横屏用外层 GeometryReader 的 proxy 尺寸显式定宽高，保证 VLC 的
-                    // drawable 真正满屏（v1.0.3 的 AVPlayerLayer 在 VStack 里拿不到尺寸，
-                    // 横屏只占屏宽 31%）；竖屏按宽度 + 16:9 正常显示。
-                    // 注意：frame(width:height:) 与 frame(maxWidth:) 是两个不同的重载，
-                    // 不能写进同一个调用里。
-                    .frame(
-                        width: isLandscape ? proxy.size.width : nil,
-                        height: isLandscape ? proxy.size.height : nil
-                    )
-                    .frame(maxWidth: isLandscape ? nil : .infinity)
-                    .aspectRatio(isLandscape ? nil : 16.0 / 9.0, contentMode: .fit)
-                    .background(Color.black)
-                    .ignoresSafeArea(edges: isLandscape ? .all : [])
-                    .contentShape(Rectangle())
-                    .onTapGesture { handlePlayerTap() }
-                    // 横屏全屏播：只留播放区（自定义控制条在画面内），分集栏与导航栏都藏掉。
-                    if !isLandscape {
-                        episodeBar
+            .onAppear {
+                applyVideoRatio()
+                if let initialPlay, !session.hasStarted {
+                    Task {
+                        await session.play(
+                            group: initialPlay.group, part: initialPlay.part,
+                            startTime: initialPlay.startTime)
                     }
-                }
-                .navigationTitle("\(session.video.name) \(session.currentPart)")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar(isLandscape ? .hidden : .visible, for: .navigationBar)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("关闭") { onClose?() }
-                    }
-                }
-                .onAppear {
-                    isLandscape = proxy.size.width > proxy.size.height
-                    applyVideoRatio()
-                    if let initialPlay, !session.hasStarted {
-                        Task {
-                            await session.play(
-                                group: initialPlay.group, part: initialPlay.part,
-                                startTime: initialPlay.startTime)
-                        }
-                    }
-                }
-                .onChange(of: proxy.size) { size in
-                    let landscape = size.width > size.height
-                    if landscape != isLandscape {
-                        isLandscape = landscape
-                        applyVideoRatio()
-                        if landscape {
-                            resetHideBarsTimer()
-                        } else {
-                            // 回竖屏：解锁、关面板、显示控制条。
-                            locked = false
-                            openPanel = nil
-                            barsVisible = true
-                            hideBarsTask?.cancel()
-                        }
-                    }
-                }
-                .onReceive(danmuTimer) { _ in
-                    // 弹幕：横屏 + 开着 + 正在播时，按当前时间放弹幕上轨道；
-                    // 快播到已拉窗口末尾时拉下一段 600 秒窗口（tickDanmu 里判断）。
-                    guard isLandscape, session.danmuEnabled, player.isPlaying else { return }
-                    session.tickDanmu(now: player.currentTime, width: proxy.size.width)
-                }
-                .onDisappear {
-                    if stopOnDisappear {
-                        session.stop()
-                    }
-                }
-                .sheet(isPresented: $showShare) {
-                    ShareSheet(activityItems: ["\(session.video.name) - \(session.currentPart) - 动漫共和国"])
-                }
-                .sheet(isPresented: $showLogin) {
-                    LoginView()
-                }
-                .confirmationDialog("更多", isPresented: $showMore, titleVisibility: .hidden) {
-                    Button("收藏") { Task { await toggleCollect() } }
-                    Button("下载本集") { Task { await downloadCurrentPart() } }
-                    Button("复制标题") {
-                        UIPasteboard.general.string = "\(session.video.name) - \(session.currentPart)"
-                        session.showToast("已复制标题")
-                    }
-                    Button("取消", role: .cancel) {}
                 }
             }
-            .statusBar(hidden: isLandscape)
-        }
+            .onChange(of: isFullscreen) { fullscreen in
+                // 进出全屏：比例按横屏铺满 / 竖屏等比重算；回内嵌时解锁、
+                // 关面板、显示控制条。
+                applyVideoRatio()
+                if fullscreen {
+                    resetHideBarsTimer()
+                } else {
+                    locked = false
+                    openPanel = nil
+                    barsVisible = true
+                    hideBarsTask?.cancel()
+                }
+            }
+            .onChange(of: player.isPlaying) { playing in
+                if playing {
+                    resetHideBarsTimer()
+                } else {
+                    hideBarsTask?.cancel()
+                    barsVisible = true
+                }
+            }
+            .onReceive(danmuTimer) { _ in
+                // 弹幕：全屏 + 开着 + 正在播时，按当前时间放弹幕上轨道；
+                // 快播到已拉窗口末尾时拉下一段 600 秒窗口（tickDanmu 里判断）。
+                guard isFullscreen, session.danmuEnabled, player.isPlaying else { return }
+                session.tickDanmu(now: player.currentTime, width: frameSize.width)
+            }
+            .onDisappear {
+                if stopOnDisappear {
+                    session.stop()
+                }
+            }
+            .sheet(isPresented: $showShare) {
+                ShareSheet(activityItems: ["\(session.video.name) - \(session.currentPart) - 动漫共和国"])
+            }
+            .sheet(isPresented: $showLogin) {
+                LoginView()
+            }
+            .confirmationDialog("更多", isPresented: $showMore, titleVisibility: .hidden) {
+                Button("收藏") { Task { await toggleCollect() } }
+                Button("下载本集") { Task { await downloadCurrentPart() } }
+                Button("复制标题") {
+                    UIPasteboard.general.string = "\(session.video.name) - \(session.currentPart)"
+                    session.showToast("已复制标题")
+                }
+                Button("取消", role: .cancel) {}
+            }
     }
 
     // MARK: - 播放区（两个形态共用）
@@ -489,8 +452,8 @@ struct PlayerView: View {
     private func playerArea(containerWidth: CGFloat) -> some View {
         ZStack {
             Color.black
-            VLCDrawableView(player: player, isActive: isActive)
-            // 弹幕层（只横屏）：盖在画面上，不挡手势。
+            VLCDrawableView(player: player)
+            // 弹幕层（只全屏横屏）：盖在画面上，不挡手势。
             if isLandscape, session.danmuEnabled {
                 DanmuOverlayView(engine: session.danmuEngine, width: containerWidth)
             }
@@ -506,6 +469,44 @@ struct PlayerView: View {
                 landscapeControls
             } else {
                 portraitControls
+            }
+            // 全屏返回键：常驻在最上层，不随控制条自动隐藏（控制条 3.5 秒
+            // 藏掉后用户还要能点返回；v1.0.5 它藏在自动隐藏的顶栏里，
+            // 藏掉就点不到了）。44×44 玻璃圆底，点按区够大；放在 tap 手势
+            // 容器里面，按钮优先于手势，不会被视频层/弹幕层盖住。
+            if isFullscreen {
+                VStack {
+                    HStack {
+                        Button {
+                            onClose?()
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundColor(.white)
+                                .frame(width: 44, height: 44)
+                                .background(Color.black.opacity(0.45), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        Spacer()
+                    }
+                    .padding(.leading, 12)
+                    .padding(.top, 12)
+                    Spacer()
+                }
+            }
+            // 提示 toast：画面底部（全屏时留出底部控制条的高度），不挡手势。
+            if let toast = session.toastMessage {
+                VStack {
+                    Spacer()
+                    Text(toast)
+                        .font(.animerepBody(size: AnimerepTokens.size14))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Color.black.opacity(0.8), in: Capsule())
+                        .padding(.bottom, isLandscape ? 96 : 24)
+                }
+                .allowsHitTesting(false)
             }
         }
     }
@@ -582,7 +583,7 @@ struct PlayerView: View {
     // MARK: - 竖屏迷你控制层
 
     /// 竖屏：点画面切换显隐；暂停时中央显示大播放键；底部是播放/暂停 + 时间 +
-    /// 进度条 + 画中画 + 投屏 + 全屏。画质菜单与分集栏在下面 episodeBar 里（全屏形态已有）。
+    /// 进度条 + 画中画 + 投屏 + 全屏。画质与选集在全屏的面板里。
     private var portraitControls: some View {
         ZStack {
             if !player.isPlaying || barsVisible {
@@ -647,18 +648,10 @@ struct PlayerView: View {
     private var landscapeControls: some View {
         ZStack {
             if barsVisible, !locked {
-                // 顶部栏。
+                // 顶部栏。返回键不在这里：它是常驻覆盖层（playerArea 末尾），
+                // 不随控制条自动隐藏；这里左端空出它的位置。
                 VStack {
                     HStack(spacing: 4) {
-                        Button {
-                            onClose?()
-                        } label: {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundColor(.white)
-                                .frame(width: 44, height: 34)
-                        }
-                        .buttonStyle(.plain)
                         Text("\(session.video.name) - \(session.currentPart)")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundColor(.white)
@@ -687,7 +680,8 @@ struct PlayerView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    .padding(.horizontal, 10)
+                    .padding(.leading, 54)
+                    .padding(.trailing, 10)
                     .padding(.top, 8)
                     .background(
                         LinearGradient(
@@ -816,11 +810,10 @@ struct PlayerView: View {
         .buttonStyle(.plain)
     }
 
-    /// 按当前模式 + 当前方向算出实际生效的画面比例并应用：自动在横屏
-    /// 铺满、竖屏等比；手动拉伸/裁剪不受方向影响。方向变化、手动选模式、
-    /// 进页面时都走这里，不要只在初始化时算一次。
-    /// 注意：内嵌形态的 isLandscape 恒为 false（内嵌永远是竖屏等比），
-    /// 全屏形态按全屏容器的实际尺寸算。
+    /// 按当前状态算出实际生效的画面比例并应用：自动在全屏横屏铺满、
+    /// 内嵌竖屏等比；手动拉伸/裁剪不受方向影响。进出全屏、容器尺寸变化、
+    /// 手动选模式时都走这里，不要只在初始化时算一次。
+    /// isLandscape = isFullscreen（全屏永远按横屏算，不管界面转没转过去）。
     private func applyVideoRatio() {
         player.setVideoRatio(session.videoRatio, isLandscape: isLandscape)
     }
@@ -977,69 +970,6 @@ struct PlayerView: View {
                 }
             }
         }
-    }
-
-    // MARK: - 竖屏分集栏（全屏形态；画质菜单 + 分集 pills，与 v1.0.2 相同）
-
-    private var episodeBar: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(session.group?.play_zh ?? session.group?.play ?? "")
-                    .font(.headline)
-                Spacer()
-                // 画质菜单：全部解析出的清晰度；只有一个时也只显示当前这一个，不编假数据。
-                if !session.resolved.isEmpty {
-                    Menu {
-                        ForEach(session.resolved) { item in
-                            Button {
-                                Task { await session.switchQuality(item) }
-                            } label: {
-                                if session.selectedQuality?.id == item.id {
-                                    Label(item.displayName, systemImage: "checkmark")
-                                } else {
-                                    Text(item.displayName)
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "gearshape")
-                            Text(session.selectedQuality?.name ?? "画质")
-                                .lineLimit(1)
-                        }
-                        .font(.caption)
-                        .fontWeight(.semibold)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .glassPill()
-                    }
-                }
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(session.group?.part ?? [], id: \.self) { item in
-                        Button {
-                            guard item != session.currentPart else { return }
-                            Task { await session.loadPart(item) }
-                        } label: {
-                            Text(item)
-                                .font(.subheadline)
-                                .fontWeight(item == session.currentPart ? .semibold : .regular)
-                                .foregroundColor(item == session.currentPart ? .white : .primary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .glassChipTinted(
-                                    item == session.currentPart
-                                        ? Color.accentColor : Color(white: 0.12))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-        }
-        .padding()
-        .glassCard()
-        .padding()
     }
 
     // MARK: - 更多（收藏 / 下载）

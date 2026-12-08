@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 /// 详情页：按用户发的原版详情页截图改版，设计语言按 lizikun 的 token 来
@@ -41,8 +42,12 @@ struct DetailView: View {
     /// v1.0.5：内嵌播放器与全屏播放器共用的播放会话（同一个 VLCPlayer、
     /// 同一份解析结果），全屏进出不重建、不重新解析、不丢进度。
     @StateObject private var playerSession: PlayerSession
-    /// 全屏页是否打开（内嵌播放器右下角全屏按钮进，返回回内嵌）。
+    /// 全屏状态（原版 isFullScreenProvider 的做法：全屏是一个状态，
+    /// 不是跳新页面；同一个播放器留在详情页里，只是尺寸 + 方向变了）。
     @State private var isPlayerFullscreen = false
+    /// 全屏旋转角度（+90 或 -90，按设备物理方向定；默认 +90）。
+    /// 方向锁定只锁界面旋转，不锁物理方向上报，所以锁定开着也能定方向。
+    @State private var fullscreenRotation: Double = 90
 
     @State private var detail: VideoDetail?
     @State private var isLoading = true
@@ -94,31 +99,52 @@ struct DetailView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            bg.ignoresSafeArea()
-            VStack(spacing: 0) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        inlinePlayerSection
-                        tabRow
-                        if selectedTab == 0 {
-                            introSection
-                        } else {
-                            commentsSection
+        GeometryReader { screen in
+            let size = screen.size
+            ZStack(alignment: .bottom) {
+                bg.ignoresSafeArea()
+                VStack(spacing: 0) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            // 内嵌播放器固定在页面顶部（不再随 ScrollView 滚动）：
+                            // 全屏是同一播放器的状态切换，画面不换容器，
+                            // 播放器必须一直挂在同一个位置。
+                            Color.clear.frame(height: size.width * 9 / 16)
+                            tabRow
+                            if selectedTab == 0 {
+                                introSection
+                            } else {
+                                commentsSection
+                            }
                         }
+                        .padding(.bottom, 16)
                     }
-                    .padding(.bottom, 16)
+                    if !isPlayerFullscreen {
+                        danmuBar
+                    }
                 }
-                danmuBar
-            }
-            if let toast {
-                Text(toast)
-                    .font(.animerepBody(size: AnimerepTokens.size14))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(Color.black.opacity(0.8), in: Capsule())
-                    .padding(.bottom, 72)
+                // 唯一的播放器：一直挂在这里；全屏只是状态 + 尺寸 + 软件旋转，
+                // 不建新页面、不重新接 drawable、不重建播放器。
+                PlayerView(
+                    session: playerSession,
+                    isFullscreen: isPlayerFullscreen,
+                    screenSize: size,
+                    rotationDegrees: fullscreenRotation,
+                    onPlayTapped: { playSelected() },
+                    onRequestFullscreen: { enterFullscreen() },
+                    onClose: { exitFullscreen() }
+                )
+                .zIndex(isPlayerFullscreen ? 100 : 0)
+                if let toast {
+                    Text(toast)
+                        .font(.animerepBody(size: AnimerepTokens.size14))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Color.black.opacity(0.8), in: Capsule())
+                        .padding(.bottom, 72)
+                        .zIndex(200)
+                }
             }
         }
         .preferredColorScheme(.dark)
@@ -126,11 +152,26 @@ struct DetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(bg, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
+        // 全屏时藏导航栏 + 标签栏 + 状态栏，画面盖到屏幕边缘。
+        .toolbar(isPlayerFullscreen ? .hidden : .visible, for: .navigationBar)
+        .toolbar(isPlayerFullscreen ? .hidden : .visible, for: .tabBar)
+        .statusBar(hidden: isPlayerFullscreen)
         .task { await loadDetail() }
+        .onAppear {
+            UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        }
         .onDisappear {
-            // 离开详情页停播（暂停 + 最后上报一次进度）；全屏页打开时
-            // 本页不触发 onDisappear，播放不断（回内嵌继续播）。
+            // 离开详情页停播（暂停 + 最后上报一次进度）。
+            // 全屏是同一页面的状态，不触发 onDisappear，播放不断。
             playerSession.stop()
+            UIDevice.current.endGeneratingDeviceOrientationNotifications()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            // 全屏时跟随设备物理方向翻转画面（方向锁定只锁界面旋转，
+            // 不锁物理方向上报，所以锁定开着也能翻）。
+            if isPlayerFullscreen {
+                updateFullscreenRotation()
+            }
         }
         .onChange(of: playerSession.currentPart) { part in
             // 全屏选集面板里切集：会话的当前集回写到详情页的选中集，
@@ -138,14 +179,6 @@ struct DetailView: View {
             if !part.isEmpty {
                 selectedPart = part
             }
-        }
-        .fullScreenCover(isPresented: $isPlayerFullscreen) {
-            PlayerView(
-                session: playerSession,
-                mode: .fullscreen,
-                isActive: true,
-                onClose: { exitFullscreen() }
-            )
         }
         .sheet(isPresented: $showLogin) {
             LoginView()
@@ -161,40 +194,30 @@ struct DetailView: View {
         }
     }
 
-    // MARK: - 顶部内嵌播放器（v1.0.5：按原版，详情页顶部直接内嵌播）
+    // MARK: - 顶部播放器（v1.0.6：全屏改状态切换，按原版做法）
 
-    /// 未播时是封面 + 中央播放键；点播就在详情页里内嵌播，不跳页。
-    /// 全屏按钮在迷你控制层右下角，点按进全屏横屏铺满，返回回内嵌。
-    private var inlinePlayerSection: some View {
-        PlayerView(
-            session: playerSession,
-            mode: .embedded,
-            isActive: !isPlayerFullscreen,
-            onPlayTapped: { playSelected() },
-            onRequestFullscreen: { enterFullscreen() }
-        )
-    }
-
-    /// 点按全屏：先转横屏再出全屏页（v1.0.4 的铺满逻辑按全屏容器尺寸算，
-    /// 横屏才铺满）。方向锁定开着时系统可能不跟转，那时全屏页是竖屏播，
-    /// 转动设备或关锁后再进全屏——待真机验。
+    /// 点按全屏：只置全屏状态（isPlayerFullscreen），播放器本身软件旋转
+    /// ±90° 成横屏铺满——不调 UIDevice 强制转方向，方向锁定开着也能放大。
     private func enterFullscreen() {
-        let orientation = UIDevice.current.orientation
-        if orientation != .landscapeLeft, orientation != .landscapeRight {
-            UIDevice.current.setValue(
-                UIInterfaceOrientation.landscapeRight.rawValue, forKey: "orientation")
-            UIViewController.attemptRotationToDeviceOrientation()
+        updateFullscreenRotation()
+        withAnimation(.easeInOut(duration: 0.3)) {
+            isPlayerFullscreen = true
         }
-        isPlayerFullscreen = true
     }
 
-    /// 全屏返回：回详情页内嵌态，转回竖屏。
+    /// 全屏返回：取消全屏状态回内嵌竖屏，播放不中断、进度不丢。
     private func exitFullscreen() {
-        isPlayerFullscreen = false
-        if UIDevice.current.orientation != .portrait {
-            UIDevice.current.setValue(
-                UIInterfaceOrientation.portrait.rawValue, forKey: "orientation")
-            UIViewController.attemptRotationToDeviceOrientation()
+        withAnimation(.easeInOut(duration: 0.3)) {
+            isPlayerFullscreen = false
+        }
+    }
+
+    /// 按设备当前物理方向定全屏旋转方向；竖屏/未知时保持上一次的方向。
+    private func updateFullscreenRotation() {
+        switch UIDevice.current.orientation {
+        case .landscapeLeft: fullscreenRotation = -90
+        case .landscapeRight: fullscreenRotation = 90
+        default: break
         }
     }
 
