@@ -93,6 +93,11 @@ jobs:
             exit 1
           fi
           cp -R "$APP_PATH" Payload/
+          # 仓库 checkout 里自带旧的 dist/animerep.ipa；zip 默认是“合并进已有
+          # 压缩包”，不删旧条目——v1.0.3 首个绿构建就因此把 v1.0.2 的
+          # player.html 残留进了新包（CI verify 步查的是 archive .app，
+          # 查不出）。打包前先删旧包，保证产物只含本次构建的文件。
+          rm -f dist/animerep.ipa
           zip -qr dist/animerep.ipa Payload
 
       - name: Upload the IPA artifact
