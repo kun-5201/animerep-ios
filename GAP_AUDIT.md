@@ -600,5 +600,58 @@
 - 轮播点按进播放器、返回首页；推荐分区内容与“查看更多”；常驻 limi 顶栏
   （上滑出现、下滑回顶消失）；横屏控制（比例/倍速/清晰度/选集/锁屏/投屏/
   分享/更多）、弹幕滚动、画中画、后台音频；登录、注册三步、服务端历史同步。
-- 构建记录（收尾 agent 填）：源码提交、Actions run、IPA 大小与 SHA256、
-  Release 链接、独立验包结果。
+- 白底新图标与 limi 显示名是否在桌面显示正确。
+- 注意（验包时发现，不是故障）：二进制里搜不到“查看更多”“全部视频”
+  “chevron.right”这几个短字面量的连续字节——v1.0.2 的包同样搜不到
+  （且 v1.0.2 的 PlayResolver “.mp4” 字面量也搜不到，但 162 集在真机上
+  确实解析出了真实直链、网页播放器也拿到了 URL，说明这几个短字面量是
+  编译器换种形式存的，不是功能缺失）。真机上仍要肉眼确认“查看更多”/
+  “全部视频”/“推荐” chips 有字显示。
+
+### 13.8 构建记录（v1.0.3，2026-12-08 14:02–14:31）
+
+- 源码提交：742a134（v1.0.3 全量：原生播放器 + 推荐/查看更多/常驻顶栏/
+  轮播进播放器 + 深底图标，附带显式删除远程的 WebPlayerView.swift 与
+  player.html）→ da11c19（构建修复 1：ResolvedURL 加显式初始化器）
+  → b913278（白底图标替换深底图标 + GAP_AUDIT §13 同步）
+  → 3203920（构建修复 2：vcodec 去掉 `= nil` 默认值）
+  → 721f7e29（打包修复：zip 前先删旧 dist/animerep.ipa）。
+- Actions run 48002168893（commit 721f7e29），8 步全绿一次成功
+  （XcodeGen、加密自测、archive、verify、打包、上传）。
+- 中间失败的三次构建（只修构建错误，未扩范围）：
+  1. run 48000116513（742a134）：`PlayResolver.swift:167:30: error:
+     extra argument 'vcodec' in call`——带默认值的 `let vcodec: String? = nil`
+     进不了初始化器参数（memberwise 不接受、显式 init 里再赋值报
+     “may only be initialized once”）。修法：ResolvedURL 加显式 init。
+  2. run 48000745844（da11c19）：`Models.swift:128:21: error: immutable
+     value 'self.vcodec' may only be initialized once`——显式 init 里给带
+     默认值的 let 赋值。修法：vcodec 去掉 `= nil` 默认值，由 init 赋值。
+  3. run 48000991139（b913278，白底图标 + 旧 Models）：同第 2 条错误，
+     预期内失败；run 48001225531（3203920）8 步全绿，但产物被 zip 合并
+     污染（见下），作废，未发。
+- 打包污染（run 48001225531，8 步全绿但产物不合格）：CI verify 步查的是
+  archive .app（无 player.html，通过），但 Package 步 `zip -qr
+  dist/animerep.ipa Payload` 时仓库 checkout 里自带旧的 dist/animerep.ipa，
+  zip 默认合并进已有压缩包、不删旧条目——结果新包里残留了 v1.0.2 的
+  player.html（21,536 B，时间戳 05:02）。已用下载的 artifact（zip
+  SHA256 与 CI 日志一致）逐字节核实：除 player.html 外其余 13 个文件
+  全是本次构建的。修法：工作流 Package 步 zip 前 `rm -f
+  dist/animerep.ipa`（commit 721f7e29）；重编后的 run 48002168893 产物
+  经核实干净（13 个文件，无 player.html）。
+- 交付物 v1.0.3（build 4）：IPA 25,858,238 B，SHA256
+  `2da264469fd7d17775c7ab6292edc04e974fe41836fc87b385c440c4dbf0ae57`，
+  raw 链接已验 sha256 一致；包名 com.kun5201.animerep，显示名 limi，
+  1.0.3 build 4，iOS 16.2+，arm64，未签名。
+- 独立验包（2026-12-08 14:31，主助手重下 artifact 核对）：
+  Info.plist 的 bundle、显示名 limi、版本、build、最低 iOS、
+  `ITSAppUsesNonExemptEncryption=false`、后台音频、
+  LSApplicationQueriesSchemes（mqqapi/mqq/qq）全对；bundle 内含
+  carousel1–4.mp4（md5 与源码一致）、feedback-qq-group.jpg（md5 一致），
+  无 player.html；bundle 内 AppIcon60x60@2x.png 与
+  AppIcon76x76@2x~ipad.png 解码后与白底图标源像素完全一致、四角纯白、
+  平均亮度 209.6（白底，不是深底）；二进制含兜底 host
+  `bkbfdm.cenmo.fun`、login/register/smscode/captcha/history 接口字面量、
+  “当前清晰度无法播放”“推荐 · 日漫/国漫”与 limi，无
+  workers.dev/limi-auth/cloudflare/WebPlayerView/player.html 字面量；
+  CI 加密自测通过。
+- dist 提交与 Release v1.0.3（收尾 agent 填提交号与链接）。
