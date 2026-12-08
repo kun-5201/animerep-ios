@@ -116,6 +116,18 @@ struct ResolvedURL: Identifiable, Hashable {
     /// 解析服务返回的编码名（jx playAddr 的 vcodec 字段；可能为空，见 162 集诊断）。
     let vcodec: String? = nil
 
+    /// 显式初始化器（不用默认 memberwise 初始化器：Xcode 26.6 下带 vcodec 的
+    /// 调用会被报 extra argument，见 run 48000116513）。id 用默认 UUID()。
+    init(url: String, name: String, type: String, bitrate: Int?, width: Int?, height: Int?, vcodec: String? = nil) {
+        self.url = url
+        self.name = name
+        self.type = type
+        self.bitrate = bitrate
+        self.width = width
+        self.height = height
+        self.vcodec = vcodec
+    }
+
     /// 编码是 H.264/AVC（苹果全平台通播）。vcodec 为空时不判断，返回 false。
     var isAVC: Bool {
         guard let value = vcodec?.lowercased() else { return false }
