@@ -1014,4 +1014,26 @@
   - 全屏时从屏幕左边缘右滑可能触发导航返回手势（详情页本身的
     pop），待真机验；正常点返回键回内嵌。
   - 内嵌竖屏态没有弹幕浮层和画质菜单（进全屏才有），与 v1.0.5 同。
-- 构建记录（待填）：
+- 构建记录：
+- Actions run 48141963278（commit 82dedad2），8 步全绿一次成功
+  （XcodeGen、pod install 装 MobileVLCKit 3.7.5、加密自测、
+  archive、verify、打包、上传），无构建失败。
+- 交付物 v1.0.6（build 7）：IPA 42,712,830 B，SHA256
+  `dbb62d50adf70af405ff24ff654ca0061fd3c7c9eb362011dbd26b9046f7aa76`，
+  包名 com.kun5201.animerep，显示名 limi，1.0.6 build 7，
+  iOS 16.2+，arm64，未签名；MobileVLCKit.framework 已嵌进包里。
+- 独立验包（下载 CI artifact 核对）：Info.plist 的 bundle、显示名
+  limi、版本、build、最低 iOS 全对；bundle 内含 carousel1–4.mp4、
+  feedback-qq-group.jpg，无 player.html；AppIcon60x60@2x.png 解码
+  （CgBI）后与白底 AN6 的 icon-120.png 像素完全一致（平均差 0.0）、
+  四角纯白；二进制含兜底 host `bkbfdm.cenmo.fun`、VLCMediaPlayer、
+  PlayerSession、isFullscreen、fullscreenRotation、rotationDegrees、
+  isPlayerFullscreen，PlayerMode 与 episodeBar 已不在包里（新代码
+  已进包），login/register/smscode/captcha/history/detail/search
+  接口字面量、AES/SecKey/RSA/Authentication、“解密”字节，无 workers.dev/
+  limi-auth/cloudflare/WebPlayerView/player.html；CI 加密自测通过。
+- 交付卡点（与 v1.0.4/v1.0.5 同）：IPA 42.7MB 超过 GitHub API 能进仓库的
+  上限（422），Release 附件也发不出去；IPA 在本地
+  dist/animerep.ipa，SHA256 已验，等主助手发下载链接。
+  另注意：push_all 会传整个项目目录（含 dist/），推源码前先把
+  dist/animerep.ipa 移走，验完包再放回。
