@@ -9,6 +9,13 @@ import SwiftUI
 /// 状态栏用系统自带的，不画假的时间/信号/电池。
 struct DetailView: View {
     let video: Video
+    // v1.0.4：从历史记录点进来时带的参数——默认选中历史记的那一集
+    //（initialPart / initialPlay），autoPlay 时进页就从 resumeTime 处续播。
+    // 平常入口（首页/搜索/推荐）四个参数全是默认值，行为不变。
+    let initialPart: String? = nil
+    let initialPlay: String? = nil
+    let resumeTime: Double = 0
+    let autoPlay: Bool = false
 
     @StateObject private var api = APIClient.shared
     @StateObject private var downloads = DownloadStore.shared
@@ -102,7 +109,8 @@ struct DetailView: View {
                 video: video,
                 detail: detail,
                 group: selection.group,
-                part: selection.part
+                part: selection.part,
+                startTime: selection.startTime
             )
         }
         .sheet(isPresented: $showLogin) {
@@ -565,11 +573,25 @@ struct DetailView: View {
             let data = try await api.videoDetail(id: video.id)
             detail = data
             commentTotal = data.comment_total ?? 0
+            // 从历史点进来：优先匹配历史记的 play 源里含那一集的组，
+            // 其次任意含那一集的组；找不到（如下架）才回默认第一集。
+            if let initialPart {
+                let group = data.parts?.first {
+                    $0.play == initialPlay && $0.part.contains(initialPart)
+                } ?? data.parts?.first { $0.part.contains(initialPart) }
+                if let group {
+                    selectedGroup = group
+                    selectedPart = initialPart
+                }
+            }
             if selectedGroup == nil {
                 selectedGroup = data.parts?.first
             }
             if selectedPart == nil {
                 selectedPart = data.parts?.first?.part.first
+            }
+            if autoPlay, selectedPart == initialPart, initialPart != nil {
+                playSelected(startTime: resumeTime)
             }
             await loadRecommendations()
         } catch {
@@ -588,10 +610,10 @@ struct DetailView: View {
         }
     }
 
-    private func playSelected() {
+    private func playSelected(startTime: Double = 0) {
         guard let group = currentGroup, let part = currentPart else { return }
         selectedPart = part
-        selectedPlay = PlaySelection(group: group, part: part)
+        selectedPlay = PlaySelection(group: group, part: part, startTime: startTime)
     }
 
     private func toggleCollect() async {
@@ -706,4 +728,12 @@ struct PlaySelection: Identifiable {
     let id = UUID()
     let group: PlayGroup
     let part: String
+    /// 起播位置（秒）：历史续播用；平常点播为 0，从头播。
+    let startTime: Double
+
+    init(group: PlayGroup, part: String, startTime: Double = 0) {
+        self.group = group
+        self.part = part
+        self.startTime = startTime
+    }
 }

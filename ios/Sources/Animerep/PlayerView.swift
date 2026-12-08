@@ -1,25 +1,26 @@
-import AVFoundation
 import SwiftUI
 
-/// 播放器：原生 AVPlayer + 自定义 SwiftUI 控制层（不用 WKWebView）。
+/// 播放器：MobileVLCKit（VLCMediaPlayer + drawable）+ 自定义 SwiftUI 控制层
+///（不用 WKWebView；v1.0.4 起替代 v1.0.3 的原生 AVPlayer）。
 ///
-/// v1.0.2 的网页播放器在真机上播不了仙逆 162 集（“视频加载失败 (code 4)”）——
-/// 诊断结论（见 GAP_AUDIT.md §13 与 ios/ep162-diagnosis.md）：不是 moov 缺失
-/// （moov 完整，就在文件末尾，AVPlayer 靠 Range 自己读），而是 4K 那条是 HEVC
-/// 但 MP4 样本入口 tag 是 hev1（不是 hvc1），AVFoundation 全栈直接拒收；
-/// 1080P 是 H.264 avc1，可播。原生 AVPlayer 同样播不了 4K 的 hev1，所以
-/// 这里默认优先选 H.264、出错自动降清晰度（4K 失败 → 自动切 1080P），
-/// 而不是只换播放器。解析链路不变（PlayResolver），只换呈现层。
-/// 原版是原生 AliyunPlayer，不是网页播放器——这里改回原生，跟原版一致。
+/// v1.0.4 换引擎的原因：① 横屏画面只占屏宽 31%（AVPlayerLayer 经
+/// UIViewRepresentable 在 VStack 里拿不到满屏尺寸）；② 4K hev1——仙逆 162 集
+/// 4K 的 MP4 样本入口是 hev1（不是 hvc1），AVFoundation 全栈拒收，
+/// VLC 用 ffmpeg 软解能播。AVPlayer 版已备份到 backup-avplayer-1.0.3/。
+/// 默认清晰度仍优先 H.264（软解 4K 更耗电，1080P 够用），4K 在画质菜单里
+/// 可选、能播；出错仍自动降清晰度。解析链路不变（PlayResolver），只换呈现层。
+/// 首页轮播仍走 AVPlayer（CarouselPlayer.swift），不动。
 struct PlayerView: View {
     let video: Video
     let detail: VideoDetail?
     let group: PlayGroup
     let part: String
+    /// 起播位置（秒）：历史续播用；平常点播为 0，从头播。
+    let startTime: Double
 
     @Environment(\.dismiss) private var dismiss
     @StateObject private var api = APIClient.shared
-    @StateObject private var player = NativePlayer()
+    @StateObject private var player = VLCPlayer()
     @StateObject private var danmuEngine = DanmuEngine()
     @StateObject private var downloads = DownloadStore.shared
 
@@ -51,15 +52,23 @@ struct PlayerView: View {
     @State private var showLogin = false
     @State private var playerToast: String?
     @State private var toastTask: Task<Void, Never>?
+    /// 起播位置只用一次（首次 loadPart 时消费掉）：切集 / 重试 / 换画质
+    /// 都从当前进度走，不再回跳到历史那个时间点。
+    @State private var pendingStartTime: Double
 
     private let rates: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
 
-    init(video: Video, detail: VideoDetail?, group: PlayGroup, part: String) {
+    init(
+        video: Video, detail: VideoDetail?, group: PlayGroup, part: String,
+        startTime: Double = 0
+    ) {
         self.video = video
         self.detail = detail
         self.group = group
         self.part = part
+        self.startTime = startTime
         self._currentPart = State(initialValue: part)
+        self._pendingStartTime = State(initialValue: startTime)
     }
 
     var body: some View {
@@ -89,13 +98,13 @@ struct PlayerView: View {
                 }
                 .onAppear {
                     isLandscape = proxy.size.width > proxy.size.height
-                    applyRatioGravity()
+                    applyVideoRatio()
                 }
                 .onChange(of: proxy.size) { size in
                     let landscape = size.width > size.height
                     if landscape != isLandscape {
                         isLandscape = landscape
-                        applyRatioGravity()
+                        applyVideoRatio()
                         if landscape {
                             resetHideBarsTimer()
                         } else {
@@ -116,7 +125,7 @@ struct PlayerView: View {
                     }
                 }
                 .onChange(of: player.errorMessage) { message in
-                    // 播放器 item 失败（4K hev1 拒收等）→ 自动降清晰度重试；
+                    // 播放器失败（VLC 解码失败等）→ 自动降清晰度重试；
                     // 解析失败走本地 errorMessage，不走这里。
                     guard message != nil else { return }
                     handlePlaybackError()
@@ -174,7 +183,7 @@ struct PlayerView: View {
     private func playerArea(proxy: GeometryProxy) -> some View {
         ZStack {
             Color.black
-            NativeVideoLayerView(player: player)
+            VLCDrawableView(player: player)
             // 弹幕层（只横屏）：盖在画面上，不挡手势。
             if isLandscape, danmuEnabled {
                 DanmuOverlayView(engine: danmuEngine, width: proxy.size.width)
@@ -191,10 +200,16 @@ struct PlayerView: View {
                 portraitControls
             }
         }
+        // 横屏用外层 GeometryReader 的 proxy 尺寸显式定宽高，保证 VLC 的
+        // drawable 真正满屏（v1.0.3 的 AVPlayerLayer 在 VStack 里拿不到尺寸，
+        // 横屏只占屏宽 31%）；竖屏按宽度 + 16:9 正常显示。
+        // 注意：frame(width:height:) 与 frame(maxWidth:) 是两个不同的重载，
+        // 不能写进同一个调用里。
         .frame(
-            maxWidth: .infinity,
-            maxHeight: isLandscape ? .infinity : nil
+            width: isLandscape ? proxy.size.width : nil,
+            height: isLandscape ? proxy.size.height : nil
         )
+        .frame(maxWidth: isLandscape ? nil : .infinity)
         .aspectRatio(isLandscape ? nil : 16.0 / 9.0, contentMode: .fit)
         .background(Color.black)
         .ignoresSafeArea(edges: isLandscape ? .all : [])
@@ -481,11 +496,11 @@ struct PlayerView: View {
         .buttonStyle(.plain)
     }
 
-    /// 按当前模式 + 当前方向算出实际生效的 gravity 并应用：自动在横屏
+    /// 按当前模式 + 当前方向算出实际生效的画面比例并应用：自动在横屏
     /// 铺满、竖屏等比；手动拉伸/裁剪不受方向影响。方向变化、手动选模式、
     /// 进页面时都走这里，不要只在初始化时算一次。
-    private func applyRatioGravity() {
-        player.setVideoGravity(videoRatio.gravity(isLandscape: isLandscape))
+    private func applyVideoRatio() {
+        player.setVideoRatio(videoRatio, isLandscape: isLandscape)
     }
 
     private func togglePanel(_ panel: PlayerPanel) {
@@ -576,7 +591,7 @@ struct PlayerView: View {
                     currentIndex: PlayerRatio.allCases.firstIndex(of: videoRatio) ?? 0
                 ) { index in
                     videoRatio = PlayerRatio.allCases[index]
-                    applyRatioGravity()
+                    applyVideoRatio()
                     openPanel = nil
                     resetHideBarsTimer()
                 }
@@ -725,6 +740,10 @@ struct PlayerView: View {
         if !resolved.isEmpty {
             await reportProgress(final: false)
         }
+        // 起播位置只消费一次：历史续播的第一集从该时间点起播，
+        // 之后切集 / 重试 / 换画质都从头或从当前进度走。
+        let resumeFrom = pendingStartTime
+        pendingStartTime = 0
         player.pause()
         resolved = []
         selectedQuality = nil
@@ -744,7 +763,7 @@ struct PlayerView: View {
                     bitrate: nil, width: nil, height: nil)
                 resolved = [item]
                 selectedQuality = item
-                player.load(url: local, startTime: 0)
+                player.load(url: local, startTime: resumeFrom)
                 startProgressReporting()
                 saveLocalHistory()
                 isResolving = false
@@ -760,8 +779,8 @@ struct PlayerView: View {
             }
             resolved = urls
             // 默认清晰度：上次手动选的同名优先（没失败过才用）；否则优先 H.264，
-            // 再否则优先非 4K（源站 4K 是 HEVC hev1，AVFoundation 拒收——162 集教训）；
-            // 最后才用解析顺序第一条。
+            // 再否则优先非 4K（VLC 能软解 hev1 的 4K，但更耗电，默认先给 1080P，
+            // 4K 在画质菜单里可选、能播）；最后才用解析顺序第一条。
             let chosen: ResolvedURL
             if let name = preferredQualityName,
                let match = urls.first(where: { $0.name == name }),
@@ -771,7 +790,7 @@ struct PlayerView: View {
                 chosen = bestQuality(from: urls) ?? first
             }
             selectedQuality = chosen
-            player.load(urlString: chosen.url, startTime: 0)
+            player.load(urlString: chosen.url, startTime: resumeFrom)
             startProgressReporting()
             saveLocalHistory()
             // 弹幕：先拉 0–600 秒窗口，播到接近末尾时再拉下一段（定时器里判断）。
@@ -793,7 +812,8 @@ struct PlayerView: View {
     }
 
     /// 默认/降级选清晰度：H.264 优先；vcodec 为空时按名字判断，
-    /// 4K 靠后（源站 4K 是 HEVC hev1，AVFoundation 全栈拒收——162 集教训）；
+    /// 4K 靠后（VLC 虽能软解 hev1 的 4K，但更耗电，默认先给 1080P；
+    /// 4K 在画质菜单里可选、能播——v1.0.4 前 AVFoundation 拒收 hev1，162 集教训）；
     /// 再否则用解析顺序第一条。
     private func bestQuality(from urls: [ResolvedURL]) -> ResolvedURL? {
         if let avc = urls.first(where: { $0.isAVC }) { return avc }

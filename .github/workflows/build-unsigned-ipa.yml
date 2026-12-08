@@ -33,6 +33,16 @@ jobs:
           cd ios
           xcodegen generate
 
+      # v1.0.4：分集播放走 MobileVLCKit（CocoaPods，SPM 只有 4.0 alpha
+      # 才有 Package.swift，3.7 稳定版没有）。pod install 生成
+      # Animerep.xcworkspace，archive 必须用 workspace；Pods/ 不进仓库，
+      # 每次构建现装。
+      - name: Install CocoaPods dependencies (MobileVLCKit)
+        run: |
+          which pod || brew install cocoapods
+          cd ios
+          pod install
+
       # 加密自测（硬门槛，不过不发包）：v1.0.0 真机搜索报「响应解密失败」，
       # 密钥与响应经 Python 逐项证实无误，问题在 Swift 的 SecKey 链上。
       # 这里在 macOS 上用同一份 Crypto.swift + AnimerepSecrets.swift 解一段
@@ -52,7 +62,7 @@ jobs:
         run: |
           mkdir -p .build
           xcodebuild archive \
-            -project ios/Animerep.xcodeproj \
+            -workspace ios/Animerep.xcworkspace \
             -scheme Animerep \
             -configuration Release \
             -destination 'generic/platform=iOS' \
@@ -82,6 +92,13 @@ jobs:
           echo "--- no web-player symbols in binary ---"
           if strings "$APP_PATH/Animerep" | grep -q "WebPlayerView\|player.html"; then
             echo "::error::web player symbols still in binary"; exit 1;
+          fi
+          echo "--- VLC linked in (v1.0.4: episode playback via MobileVLCKit) ---"
+          if ! strings "$APP_PATH/Animerep" | grep -q "VLCMediaPlayer"; then
+            echo "::error::VLCMediaPlayer symbols missing from binary"; exit 1;
+          fi
+          if ! strings "$APP_PATH/Animerep" | grep -q "libvlc"; then
+            echo "::error::libvlc symbols missing from binary"; exit 1;
           fi
 
       - name: Package the IPA

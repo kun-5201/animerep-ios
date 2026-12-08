@@ -46,9 +46,11 @@ PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_MESSAGE = "动漫共和国 v1.0.0：animerep.com 原生客户端（首页/搜索/详情/播放/邮箱登录/观看历史/液态玻璃）"
 
 # push_all exclusions: CI-generated, build products, this helper itself.
+# Pods/ 不推（~233MB，CI 里 pod install 现装；Podfile 与 Podfile.lock 要推，
+# 锁版本用）。dist/animerep.ipa 是交付物，另走 targeted push（[skip ci]）。
 EXCLUDE_NAMES = {"gh_qu.py", "BuildInfo.generated.swift"}
 EXCLUDE_SUFFIXES = (".xcodeproj",)
-EXCLUDE_DIRS = {".git", "__pycache__"}
+EXCLUDE_DIRS = {".git", "__pycache__", "Pods"}
 
 
 def gh(method, path, body=None, expect=(200, 201)):

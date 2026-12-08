@@ -1,5 +1,15 @@
 import SwiftUI
 
+/// 历史行点按进详情页的导航目标：带上历史记的那一集（part / play 源）
+/// 与看到的时间点，进详情页后默认选中那一集并从该时间点续播。
+struct HistoryPlayTarget: Identifiable {
+    let id = UUID()
+    let video: Video
+    let part: String?
+    let play: String?
+    let resumeTime: Int
+}
+
 struct HistoryView: View {
     @StateObject private var api = APIClient.shared
     @State private var serverItems: [HistoryItem] = []
@@ -9,6 +19,7 @@ struct HistoryView: View {
     @State private var errorMessage: String?
     @State private var showClearConfirm = false
     @State private var showLogin = false
+    @State private var playTarget: HistoryPlayTarget?
 
     private let pageSize = 20
 
@@ -47,6 +58,15 @@ struct HistoryView: View {
                 Task { await load() }
             }
             .refreshable { await load() }
+            .navigationDestination(item: $playTarget) { target in
+                DetailView(
+                    video: target.video,
+                    initialPart: target.part,
+                    initialPlay: target.play,
+                    resumeTime: Double(target.resumeTime),
+                    autoPlay: true
+                )
+            }
         }
     }
 
@@ -78,6 +98,15 @@ struct HistoryView: View {
                             part: item.part,
                             timePoint: item.time_point
                         )
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            // 服务端历史：有嵌套 video 直接用；没有就按 vid 构造
+                            // 最小 Video 进详情页（详情页自己按 id 拉详情）。
+                            // vid 也没有的行点按无反应（拉不到详情，不编假数据）。
+                            if let target = serverTarget(for: item) {
+                                playTarget = target
+                            }
+                        }
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button(role: .destructive) {
                                 Task { await deleteItem(item) }
@@ -122,6 +151,10 @@ struct HistoryView: View {
                             part: item.part,
                             timePoint: item.timePoint
                         )
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            playTarget = localTarget(for: item)
+                        }
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button(role: .destructive) {
                                 LocalHistoryStore.delete(vid: item.vid, part: item.part)
@@ -163,6 +196,62 @@ struct HistoryView: View {
             Spacer()
         }
         .padding(.vertical, 4)
+    }
+
+    /// 服务端历史行 → 导航目标：嵌套 video 有就直接用；没有但 vid 有值时
+    /// 构造最小 Video（id / name / pic），详情页按 id 拉详情。vid 也没有
+    /// 的行回 nil，点按无反应（不编假数据）。
+    private func serverTarget(for item: HistoryItem) -> HistoryPlayTarget? {
+        guard item.videoId > 0 else { return nil }
+        let video = item.video ?? Video(
+            id: item.videoId,
+            cid: nil,
+            name: item.videoName.isEmpty ? "未知视频" : item.videoName,
+            ename: nil,
+            area: nil,
+            year: nil,
+            continu: nil,
+            total: nil,
+            isend: nil,
+            pic: item.videoPic,
+            type: nil,
+            content: nil,
+            actor: nil,
+            director: nil,
+            hits: nil,
+            updated_at: nil,
+            ischarge: nil,
+            gold: nil
+        )
+        return HistoryPlayTarget(
+            video: video, part: item.part, play: item.play,
+            resumeTime: item.time_point ?? 0)
+    }
+
+    /// 本机历史行 → 导航目标：用 vid / name / pic 构造最小 Video 进详情页。
+    private func localTarget(for item: LocalHistoryItem) -> HistoryPlayTarget {
+        HistoryPlayTarget(
+            video: Video(
+                id: item.vid,
+                cid: nil,
+                name: item.name,
+                ename: nil,
+                area: nil,
+                year: nil,
+                continu: nil,
+                total: nil,
+                isend: nil,
+                pic: item.pic,
+                type: nil,
+                content: nil,
+                actor: nil,
+                director: nil,
+                hits: nil,
+                updated_at: nil,
+                ischarge: nil,
+                gold: nil
+            ),
+            part: item.part, play: item.play, resumeTime: item.timePoint)
     }
 
     private func emptyView(text: String) -> some View {

@@ -9,17 +9,27 @@ import SwiftUI
 /// 数据走真实 /app/video/list，按频道 + weight 权重取；没有专用推荐接口，
 /// 分区来源见 loadRecommended）；每个分区标题行右侧常驻“查看更多”，点按进
 /// 全部视频筛选页（带该分区的频道筛选）；上滑后顶部出现常驻顶栏显示品牌 limi。
+/// v1.0.4：推荐页按原版复刻——不再只写死日漫/国漫两个分区，按 /app/channel/
+/// 返回的全部顶级频道（顺序和名字都按接口来）各建一个“推荐·<频道名>”分区，
+/// 各取 weight 前 10 条，每个分区标题行右侧都有常驻“查看更多”；没数据的分区跳过。
+/// v1.0.4：首页顶部按原版加搜索行——频道 chips 行下方、轮播图上方；深灰圆角长条
+///（放大镜 + “点击搜索视频”），点按切到搜索 tab 并聚焦输入框；右边红色圆形按钮
+///（白色网格图标）进全部视频筛选页。为放这一行，顶部顺序按原版改成
+/// 标题 → 频道 chips → 搜索行 → 轮播图 → 分区。
 struct HomeView: View {
     @StateObject private var api = APIClient.shared
     @StateObject private var carousel = CarouselPlayerManager()
+    // v1.0.4：首页搜索行点按要切 tab——selectedTab 是 AnimerepApp 的
+    // TabView selection，searchFocusRequest 是让搜索页输入框聚焦的请求位。
+    @Binding var selectedTab: Int
+    @Binding var searchFocusRequest: Bool
     @State private var channels: [Channel] = []
     @State private var videos: [Video] = []
     @State private var total = 0
     @State private var page = 1
     @State private var selectedChannel: Int?
     @State private var isRecommended = true
-    @State private var recommendedRiman: [Video] = []
-    @State private var recommendedGuoman: [Video] = []
+    @State private var recommendedSections: [RecommendedSection] = []
     @State private var isLoading = false
     @State private var isLoadingMore = false
     @State private var errorMessage: String?
@@ -35,7 +45,12 @@ struct HomeView: View {
         GridItem(.flexible(), spacing: 12),
     ]
 
-    init() {
+    init(
+        selectedTab: Binding<Int> = .constant(0),
+        searchFocusRequest: Binding<Bool> = .constant(false)
+    ) {
+        self._selectedTab = selectedTab
+        self._searchFocusRequest = searchFocusRequest
         // 轮播页面的小圆点：白点 / 半透明白点（原版截图样式）。
         UIPageControl.appearance().currentPageIndicatorTintColor = .white
         UIPageControl.appearance().pageIndicatorTintColor = UIColor.white.withAlphaComponent(0.4)
@@ -59,15 +74,22 @@ struct HomeView: View {
                                 .foregroundColor(AnimerepTokens.ink)
                                 .padding(.horizontal)
                                 .padding(.top, 32)
-                            videoCarousel
                             channelChips
+                            homeSearchRow
+                            videoCarousel
                             if isRecommended {
-                                recommendSection(
-                                    title: "推荐 · 日漫", videos: recommendedRiman,
-                                    channel: channel(named: "日漫", fallbackId: 20))
-                                recommendSection(
-                                    title: "推荐 · 国漫", videos: recommendedGuoman,
-                                    channel: channel(named: "国漫", fallbackId: 21))
+                                if recommendedSections.isEmpty {
+                                    ProgressView()
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 24)
+                                } else {
+                                    ForEach(recommendedSections) { section in
+                                        recommendSection(
+                                            title: "推荐·\(section.channel.name)",
+                                            videos: section.videos,
+                                            channel: section.channel)
+                                    }
+                                }
                             } else {
                                 LazyVGrid(columns: columns, spacing: 16) {
                                     ForEach(videos) { video in
@@ -160,6 +182,47 @@ struct HomeView: View {
         .background(AnimerepTokens.paper)
         .shadow(color: .black.opacity(0.05), radius: 4, y: 2)
         .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    /// 首页搜索行（v1.0.4，按原版频道页复刻）：频道 chips 行下方、轮播图上方；
+    /// 深灰圆角长条，放大镜 + “点击搜索视频”；右边红色圆形按钮（白色网格图标）
+    /// 进全部视频筛选页。点搜索框切到搜索 tab 并让输入框聚焦（不在首页再造
+    /// 一个搜索框输入态，输入仍在 SearchView 里）。
+    private var homeSearchRow: some View {
+        HStack(spacing: 10) {
+            Button {
+                searchFocusRequest = true
+                selectedTab = 1
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(Color.white.opacity(0.7))
+                    Text("点击搜索视频")
+                        .font(.animerepBody(size: AnimerepTokens.size14))
+                        .foregroundColor(Color.white.opacity(0.7))
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(AnimerepTokens.darkCard)
+                .clipShape(RoundedRectangle(cornerRadius: AnimerepTokens.radius20))
+            }
+            .buttonStyle(.plain)
+            Button {
+                allVideosChannel = nil
+                showAllVideos = true
+            } label: {
+                Image(systemName: "square.grid.2x2.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 44, height: 44)
+                    .background(AnimerepTokens.accent)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal)
     }
 
     /// 视频轮播：16:9 圆角卡片 + 底部居中小圆点；只放视频画面，不加标题。
@@ -295,13 +358,6 @@ struct HomeView: View {
         }
     }
 
-    /// 频道按名找（接口返回的真实频道）；找不到时用已知 id 兜底
-    ///（日漫 20、国漫 21，见 GAP_AUDIT.md §2 实测）。
-    private func channel(named name: String, fallbackId: Int) -> Channel? {
-        channels.first { $0.name == name }
-            ?? Channel(id: fallbackId, name: name, types: nil, years: nil, areas: nil, oid: nil, pid: nil)
-    }
-
     private func initialLoad() async {
         if !channels.isEmpty { return }
         if let list = try? await api.channels() {
@@ -315,30 +371,51 @@ struct HomeView: View {
     }
 
     private func loadRecommendedIfNeeded() async {
-        if recommendedRiman.isEmpty || recommendedGuoman.isEmpty {
+        if recommendedSections.isEmpty {
             await loadRecommended()
         }
     }
 
-    /// 推荐分区数据：没有专用推荐接口，用真实列表接口按频道 + weight 权重拼——
-    /// 日漫（channel 20）取前 10、国漫（channel 21）取前 10，weight 是首页列表
-    /// 的默认排序（见 GAP_AUDIT.md §2，channel=21 回 1103 条）。
+    /// 推荐分区数据：没有专用推荐接口，用真实列表接口按频道 + weight 权重拼。
+    /// 分区来源是 /app/channel/ 返回的全部顶级频道（顺序和名字都按接口来，
+    /// 实测 8 个：日漫 20、国漫 21、剧场 22、美漫 23、特摄 25、少儿 32、
+    /// 动态漫 26、猜你想看 27），每个频道取 weight 前 10 条；单个分区拉失败
+    /// 或没数据就跳过，不拖垮整页；接口取不到频道时只保留原来写死的
+    /// 20 日漫 / 21 国漫兜底。weight 是首页列表的默认排序。
     private func loadRecommended() async {
-        guard !channels.isEmpty else {
-            errorMessage = "频道加载失败，请下拉重试"
-            return
-        }
         isLoading = true
         errorMessage = nil
-        do {
-            let rimanId = channels.first { $0.name == "日漫" }?.id ?? 20
-            let guomanId = channels.first { $0.name == "国漫" }?.id ?? 21
-            async let riman = api.videoList(channel: rimanId, sort: "weight", limit: 10, page: 1)
-            async let guoman = api.videoList(channel: guomanId, sort: "weight", limit: 10, page: 1)
-            recommendedRiman = try await riman.items
-            recommendedGuoman = try await guoman.items
-        } catch {
-            errorMessage = error.localizedDescription
+        let sectionChannels: [Channel] =
+            channels.isEmpty
+            ? [
+                Channel(id: 20, name: "日漫", types: nil, years: nil, areas: nil, oid: nil, pid: nil),
+                Channel(id: 21, name: "国漫", types: nil, years: nil, areas: nil, oid: nil, pid: nil),
+            ] : channels
+        let loaded = await withTaskGroup(of: RecommendedSection?.self) { group in
+            for channel in sectionChannels {
+                group.addTask {
+                    do {
+                        let data = try await self.api.videoList(
+                            channel: channel.id, sort: "weight", limit: 10, page: 1)
+                        return data.items.isEmpty
+                            ? nil : RecommendedSection(channel: channel, videos: data.items)
+                    } catch {
+                        return nil
+                    }
+                }
+            }
+            var sections: [RecommendedSection] = []
+            for await section in group {
+                if let section { sections.append(section) }
+            }
+            return sections
+        }
+        // TaskGroup 完成顺序不定，按接口频道顺序排回。
+        let order = Dictionary(
+            uniqueKeysWithValues: sectionChannels.enumerated().map { ($0.element.id, $0.offset) })
+        recommendedSections = loaded.sorted { (order[$0.channel.id] ?? 0) < (order[$1.channel.id] ?? 0) }
+        if recommendedSections.isEmpty {
+            errorMessage = "推荐加载失败，请下拉重试"
         }
         isLoading = false
     }
@@ -375,6 +452,13 @@ struct HomeView: View {
         }
         isLoading = false
     }
+}
+
+/// 推荐页的一个分区：一个顶级频道 + 它的 weight 前 10 条。
+private struct RecommendedSection: Identifiable {
+    let channel: Channel
+    let videos: [Video]
+    var id: Int { channel.id }
 }
 
 /// 首页滚动位置探针：内容顶部在 ScrollView 坐标系里的 minY。

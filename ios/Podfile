@@ -1,0 +1,10 @@
+# v1.0.4：分集播放走 MobileVLCKit（CocoaPods）。
+# SPM 走不通：3.7.4 / 3.6.0 两个稳定 tag 下都没有 Package.swift，
+# SPM 支持只在 4.0 nightly（alpha）才有；官方 README 只写 CocoaPods
+# 与 Carthage 两种安装方式，所以走 CocoaPods（'~> 3.7'，最新 3.7.5）。
+platform :ios, '16.2'
+
+target 'Animerep' do
+  use_frameworks!
+  pod 'MobileVLCKit', '~> 3.7'
+end

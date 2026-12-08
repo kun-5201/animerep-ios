@@ -3,26 +3,35 @@ import SwiftUI
 @main
 struct AnimerepApp: App {
     @StateObject private var api = APIClient.shared
+    // v1.0.4：TabView 带 selection，首页搜索框点按能切到搜索 tab；
+    // searchFocusRequest 是首页 → 搜索页的“聚焦输入框”请求位，
+    // SearchView 聚完焦自己清掉。
+    @State private var selectedTab = 0
+    @State private var searchFocusRequest = false
 
     var body: some Scene {
         WindowGroup {
-            TabView {
-                HomeView()
+            TabView(selection: $selectedTab) {
+                HomeView(selectedTab: $selectedTab, searchFocusRequest: $searchFocusRequest)
                     .tabItem {
                         Label("首页", systemImage: "house")
                     }
-                SearchView()
+                    .tag(0)
+                SearchView(focusRequest: $searchFocusRequest)
                     .tabItem {
                         Label("搜索", systemImage: "magnifyingglass")
                     }
+                    .tag(1)
                 HistoryView()
                     .tabItem {
                         Label("历史", systemImage: "clock")
                     }
+                    .tag(2)
                 MineView()
                     .tabItem {
                         Label("我的", systemImage: "person")
                     }
+                    .tag(3)
             }
             .toolbarBackground(.ultraThinMaterial, for: .tabBar)
             .task {
