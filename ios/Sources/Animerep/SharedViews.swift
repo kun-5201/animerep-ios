@@ -1,26 +1,42 @@
 import SwiftUI
 
 /// 封面图：先显示深色占位，图片后渲染（按用户长期规则：文字先显示，封面后渲染）。
+///
+/// 尺寸做死，不依赖图片自身尺寸：外层 aspectRatio 按列宽定高，内层图片按精确宽高
+/// 裁剪到 bounds。修 v1.0.1 首页网格 bug：旧写法是 ZStack（深色底 + AsyncImage
+/// `image.resizable().scaledToFill()`）外加 `.aspectRatio(3/4, .fit).clipped()`，
+/// 图片异步加载后自身尺寸会把格子撑大，横版大图溢出盖住下一张卡。
 struct CoverImage: View {
     let urlString: String?
     let aspect: CGFloat // 宽高比
 
     var body: some View {
-        ZStack {
-            Color(white: 0.12)
-            if let urlString, let url = URL(string: urlString) {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                    default:
-                        Color(white: 0.12)
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let height = width / aspect
+            ZStack {
+                Color(white: 0.12)
+                if let urlString, let url = URL(string: urlString) {
+                    AsyncImage(url: url) { phase in
+                        switch phase {
+                        case .success(let image):
+                            image
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                                .frame(width: width, height: height)
+                                .clipped()
+                        default:
+                            Color(white: 0.12)
+                        }
                     }
+                    .frame(width: width, height: height)
+                    .clipped()
                 }
             }
+            .frame(width: width, height: height)
+            .clipped()
         }
         .aspectRatio(aspect, contentMode: .fit)
-        .clipped()
     }
 }
 
@@ -39,7 +55,7 @@ struct VideoCard: View {
                             .foregroundColor(.white)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 3)
-                            .background(Color.black.opacity(0.55), in: Capsule())
+                            .glassPill()
                             .padding(6)
                     }
                 }
@@ -54,6 +70,7 @@ struct VideoCard: View {
                     .lineLimit(1)
             }
         }
+        .clipped()
     }
 }
 

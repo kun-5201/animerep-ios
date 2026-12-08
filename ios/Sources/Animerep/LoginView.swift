@@ -57,7 +57,7 @@ struct LoginView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)
-                .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 12))
+                .glassAccent(cornerRadius: 12)
                 .padding(.horizontal)
                 .disabled(isLoading || account.isEmpty || password.isEmpty)
 

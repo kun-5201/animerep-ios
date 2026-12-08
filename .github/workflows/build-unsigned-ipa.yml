@@ -73,6 +73,12 @@ jobs:
           lipo -archs "$APP_PATH/Animerep"
           echo "--- encryption export declaration must be false ---"
           test "$(/usr/libexec/PlistBuddy -c "Print ITSAppUsesNonExemptEncryption" "$APP_PATH/Info.plist")" = "false" || { echo "::error::ITSAppUsesNonExemptEncryption is not false"; exit 1; }
+          echo "--- bundled resources: player.html + carousel videos ---"
+          test -f "$APP_PATH/player.html" || { echo "::error::player.html missing from bundle"; exit 1; }
+          for i in 1 2 3 4; do
+            test -f "$APP_PATH/carousel$i.mp4" || { echo "::error::carousel$i.mp4 missing from bundle"; exit 1; }
+          done
+          ls -l "$APP_PATH/player.html" "$APP_PATH"/carousel*.mp4
 
       - name: Package the IPA
         run: |

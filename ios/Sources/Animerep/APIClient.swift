@@ -298,9 +298,19 @@ final class APIClient: ObservableObject {
         return envelope.data ?? []
     }
 
-    func videoList(channel: Int? = nil, sort: String = "weight", limit: Int = 20, page: Int = 1) async throws -> VideoListData {
+    /// 列表：GET /app/video/list?channel&type&area&year&sort&limit&page。
+    /// sort 实测值：weight（默认）、addtime（最新）、hits（最热）、stars（高分）；
+    /// type/area/year 传接口返回的真实值（/app/channel/ 每频道带 types/areas/years），
+    /// 传不存在的值服务端回 total 0，不报错。channel/type/area/year 不传即不过滤。
+    func videoList(
+        channel: Int? = nil, type: String? = nil, area: String? = nil, year: String? = nil,
+        sort: String = "weight", limit: Int = 20, page: Int = 1
+    ) async throws -> VideoListData {
         var query: [String: String] = ["sort": sort, "limit": String(limit), "page": String(page)]
         if let channel { query["channel"] = String(channel) }
+        if let type { query["type"] = type }
+        if let area { query["area"] = area }
+        if let year { query["year"] = year }
         let envelope: GEnvelope<VideoListData> = try await requestEnvelope(path: "/app/video/list", query: query)
         guard let data = envelope.data else { throw APIError.invalidResponse }
         return data
@@ -502,5 +512,57 @@ final class APIClient: ObservableObject {
     func clearHistory() async throws {
         let _: GEnvelope<EmptyData> = try await requestEnvelope(
             path: "/app/history/empty", method: "DELETE")
+    }
+
+    // MARK: - 收藏 / 评论 / 弹幕（详情页用，见 GAP_AUDIT.md §11）
+
+    /// 收藏切换：POST /app/collect，加密 body {vid}。需登录（未登录回 50008 用户未登录）。
+    /// 服务端按当前状态切换，成功 message 是“收藏成功！”或“取消收藏成功！”。
+    func toggleCollect(vid: Int) async throws -> String {
+        let encrypted = try encryptedJSON(["vid": vid])
+        let envelope: GEnvelope<EmptyData> = try await requestEnvelope(
+            path: "/app/collect", method: "POST", encryptedBody: encrypted)
+        return envelope.message ?? "操作成功"
+    }
+
+    /// 评论列表：GET /app/vod_comment/getlist?vid&limit&page。免登录，实测通过。
+    func comments(vid: Int, limit: Int = 20, page: Int = 1) async throws -> CommentListData {
+        let envelope: GEnvelope<CommentListData> = try await requestEnvelope(
+            path: "/app/vod_comment/getlist",
+            query: ["vid": String(vid), "limit": String(limit), "page": String(page)])
+        guard let data = envelope.data else { throw APIError.invalidResponse }
+        return data
+    }
+
+    /// 发弹幕：POST /app/danmu/，加密 body {vid, play, part, content, time_point}。需登录。
+    /// time_point 是弹幕出现的时间点（秒）；详情页没有正在播的位置时传 0。
+    func sendDanmu(vid: Int, play: String, part: String, content: String, timePoint: Int) async throws -> String {
+        let body: [String: Any] = [
+            "vid": vid, "play": play, "part": part,
+            "content": content, "time_point": timePoint,
+        ]
+        let encrypted = try encryptedJSON(body)
+        let envelope: GEnvelope<EmptyData> = try await requestEnvelope(
+            path: "/app/danmu/", method: "POST", encryptedBody: encrypted)
+        return envelope.message ?? "发送成功"
+    }
+
+    /// 弹幕列表：GET /app/danmu?vid&play&part&start_time_point&end_time_point。免登录。
+    /// 实测（仙逆 181655，cn，第01集，0–300 秒）：回 20000，data {items, total, count}；
+    /// items 每项 {id, uid, time_point, content}，content 是内层 JSON 字符串
+    /// {"color": ARGB整数, "content": "…"}。服务端对时间窗内条数有限制（0–300 秒窗
+    /// total 1000 但只回 5 条），播放器按 600 秒窗口分段拉、去重后渲染。
+    func danmuList(
+        vid: Int, play: String, part: String, startTimePoint: Int, endTimePoint: Int
+    ) async throws -> DanmuListData {
+        let envelope: GEnvelope<DanmuListData> = try await requestEnvelope(
+            path: "/app/danmu",
+            query: [
+                "vid": String(vid), "play": play, "part": part,
+                "start_time_point": String(startTimePoint),
+                "end_time_point": String(endTimePoint),
+            ])
+        guard let data = envelope.data else { throw APIError.invalidResponse }
+        return data
     }
 }

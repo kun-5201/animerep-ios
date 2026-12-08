@@ -18,6 +18,7 @@ struct RegisterView: View {
     @State private var captchaUUID: String?
     @State private var captchaLoading = false
     @State private var lastCaptchaAt: Date?
+    @State private var showCaptchaZoom = false
 
     @State private var codeSent = false
     @State private var countdown = 0
@@ -59,32 +60,52 @@ struct RegisterView: View {
                 }
                 .padding(.horizontal)
 
-                // 图形验证码：点图换一张（原 App 3 秒内重复获取会提示过于频繁）
+                // 图形验证码：图只有 150x40、字符重叠旋转变色，人眼很难读，
+                // 所以全宽显示 + 点图全屏放大（双指缩放/拖动），全屏里点图换一张。
                 VStack(spacing: 8) {
                     if let captchaImage {
                         Image(uiImage: captchaImage)
                             .resizable()
-                            .scaledToFit()
-                            .frame(height: 80)
+                            .aspectRatio(150 / 40, contentMode: .fit)
+                            .frame(maxWidth: .infinity)
                             .glassCard(cornerRadius: 12)
-                            .onTapGesture { Task { await loadCaptcha() } }
+                            .onTapGesture { showCaptchaZoom = true }
                     } else if captchaLoading {
                         ProgressView()
-                            .frame(height: 80)
+                            .aspectRatio(150 / 40, contentMode: .fit)
+                            .frame(maxWidth: .infinity)
                     } else {
                         Button("点此加载验证码") { Task { await loadCaptcha() } }
-                            .frame(height: 80)
+                            .font(.subheadline)
+                            .foregroundColor(AnimerepTokens.accent)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .glassPill()
+                            .aspectRatio(150 / 40, contentMode: .fit)
+                            .frame(maxWidth: .infinity)
                     }
-                    TextField("请输入图中字符", text: $captchaAnswer)
+                    TextField("请输入图中字符（按从左到右顺序）", text: $captchaAnswer)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .padding()
                         .glassCard(cornerRadius: 12)
-                    Text("点图片可换一张")
+                    Text("看不清点图片放大，点图片换一张")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
                 .padding(.horizontal)
+                .fullScreenCover(isPresented: $showCaptchaZoom) {
+                    if let captchaImage {
+                        CaptchaZoomView(
+                            image: captchaImage,
+                            onRefresh: {
+                                await loadCaptcha()
+                                return errorMessage
+                            },
+                            onClose: { showCaptchaZoom = false }
+                        )
+                    }
+                }
 
                 // 短信 / 邮箱验证码
                 HStack(spacing: 12) {
@@ -111,7 +132,7 @@ struct RegisterView: View {
                     }
                     .frame(width: 120)
                     .padding(.vertical, 14)
-                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 12))
+                    .glassAccent(cornerRadius: 12)
                     .disabled(isSendingCode || countdown > 0)
                 }
                 .padding(.horizontal)
@@ -137,7 +158,7 @@ struct RegisterView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)
-                .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 12))
+                .glassAccent(cornerRadius: 12)
                 .padding(.horizontal)
                 .disabled(isRegistering || !canRegister)
 
@@ -157,10 +178,13 @@ struct RegisterView: View {
         !account.isEmpty && !userName.isEmpty && password.count >= 6 && !smsCode.isEmpty
     }
 
-    private func loadCaptcha() async {
+    /// 换一张图形验证码。原 App 3 秒内重复获取会提示过于频繁，限制保留。
+    /// 返回是否真的换到新图（限流/失败时返回 false，errorMessage 里有原因）。
+    @discardableResult
+    private func loadCaptcha() async -> Bool {
         if let lastCaptchaAt, Date().timeIntervalSince(lastCaptchaAt) < 3 {
             errorMessage = "获取问题过于频繁，请稍后重试！"
-            return
+            return false
         }
         captchaLoading = true
         errorMessage = nil
@@ -175,11 +199,16 @@ struct RegisterView: View {
                 captchaImage = image
             } else {
                 errorMessage = "验证码图片加载失败，请点图片重试"
+                captchaLoading = false
+                return false
             }
         } catch {
             errorMessage = error.localizedDescription
+            captchaLoading = false
+            return false
         }
         captchaLoading = false
+        return true
     }
 
     private func sendCode() async {
@@ -192,20 +221,43 @@ struct RegisterView: View {
             errorMessage = "请输入正确的中国大陆号码"
             return
         }
-        guard let uuid = captchaUUID, !uuid.isEmpty, !captchaAnswer.isEmpty else {
+        guard let uuid = captchaUUID, !uuid.isEmpty else {
+            errorMessage = "请先完成图形验证码"
+            return
+        }
+        // 答案去首尾空白再发：多一个空格服务端就判错。
+        let answer = captchaAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !answer.isEmpty else {
             errorMessage = "请先完成图形验证码"
             return
         }
         isSendingCode = true
         errorMessage = nil
         do {
-            try await api.sendSmsCode(account: account, uuid: uuid, dots: captchaAnswer)
+            try await api.sendSmsCode(account: account, uuid: uuid, dots: answer)
             codeSent = true
             countdown = countdownSeconds
         } catch {
-            errorMessage = error.localizedDescription
+            // 图形验证码答错：服务端回 429101「验证不通过」，自动换一张新图，
+            // 不让用户对着旧图死磕；3 秒限流内换不到时保留限流提示。
+            if isCaptchaMismatch(error) {
+                if await loadCaptcha() {
+                    errorMessage = "图形验证码不对，已换一张，请重新输入"
+                }
+            } else {
+                errorMessage = error.localizedDescription
+            }
         }
         isSendingCode = false
+    }
+
+    /// 服务端认定的图形验证码答错：code 429101，message「验证不通过」。
+    /// 错答案与空答案都回同一码，服务端不给格式区分信号。
+    private func isCaptchaMismatch(_ error: Error) -> Bool {
+        if let apiError = error as? APIError, case .server(let code, let message) = apiError {
+            return code == 429101 || message.contains("验证不通过")
+        }
+        return false
     }
 
     private func doRegister() async {

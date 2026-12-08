@@ -105,7 +105,7 @@ struct PlaySource: Decodable {
     let parse: String
 }
 
-struct ResolvedURL: Identifiable {
+struct ResolvedURL: Identifiable, Hashable {
     let id = UUID()
     let url: String
     let name: String
@@ -113,6 +113,102 @@ struct ResolvedURL: Identifiable {
     let bitrate: Int?
     let width: Int?
     let height: Int?
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+    }
+
+    static func == (lhs: ResolvedURL, rhs: ResolvedURL) -> Bool {
+        lhs.id == rhs.id
+    }
+
+    /// 清晰度显示名：名 + 分辨率（有才加）；码率只在合理范围（100–20000，单位按 kbps 计）
+    /// 内才显示，超出范围不显示、不编。
+    var displayName: String {
+        var parts = [name]
+        if let width, let height {
+            parts.append("\(width)×\(height)")
+        }
+        if let bitrate, (100...20000).contains(bitrate) {
+            if bitrate >= 1000 {
+                parts.append(String(format: "%.1f Mbps", Double(bitrate) / 1000.0))
+            } else {
+                parts.append("\(bitrate) kbps")
+            }
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - 评论
+
+struct CommentListData: Decodable {
+    let total: Int
+    let items: [CommentItem]
+}
+
+struct CommentItem: Decodable, Identifiable {
+    let id: Int
+    let created_at: String?
+    let uid: Int?
+    let pic_url: String?
+    let uname: String?
+    let comments: String?
+    let islike: Bool?
+    let isvip: Bool?
+    let hits: Int?
+    let istop: Int?
+}
+
+// MARK: - 弹幕
+
+/// 弹幕列表：GET /app/danmu?vid&play&part&start_time_point&end_time_point（免登录，
+/// 2026-12-08 实测通过）。content 是内层 JSON 字符串：{"color": ARGB整数, "content": "…"}。
+struct DanmuListData: Decodable {
+    let items: [DanmuItem]
+    let total: Int?
+    let count: Int?
+}
+
+struct DanmuItem: Decodable, Identifiable {
+    let id: Int
+    let uid: Int?
+    let time_point: Int
+    let content: String
+
+    /// 内层 JSON 里的弹幕文字；解析失败时原样显示 content。
+    var text: String {
+        guard let data = content.data(using: .utf8),
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let inner = obj["content"] as? String
+        else { return content }
+        return inner
+    }
+
+    /// 内层 JSON 里的颜色（ARGB 整数，如 4294967295=白、4294967040=黄）；解析失败回白色。
+    var cssColor: String {
+        guard let data = content.data(using: .utf8),
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return "#FFFFFF" }
+        let argb: UInt32
+        if let n = obj["color"] as? UInt32 {
+            argb = n
+        } else if let n = obj["color"] as? Int {
+            argb = UInt32(bitPattern: Int32(n))
+        } else if let n = obj["color"] as? NSNumber {
+            argb = n.uint32Value
+        } else {
+            return "#FFFFFF"
+        }
+        let a = CGFloat((argb >> 24) & 0xFF) / 255
+        let r = (argb >> 16) & 0xFF
+        let g = (argb >> 8) & 0xFF
+        let b = argb & 0xFF
+        if a >= 0.99 {
+            return String(format: "#%02X%02X%02X", r, g, b)
+        }
+        return String(format: "rgba(%d,%d,%d,%.2f)", r, g, b, a)
+    }
 }
 
 // MARK: - 用户

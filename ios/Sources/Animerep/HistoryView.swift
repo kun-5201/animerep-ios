@@ -60,6 +60,11 @@ struct HistoryView: View {
                     Text(errorMessage)
                         .foregroundColor(.secondary)
                     Button("重试") { Task { await load() } }
+                        .fontWeight(.semibold)
+                        .foregroundColor(AnimerepTokens.accent)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .glassPill()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if serverItems.isEmpty {
@@ -99,6 +104,10 @@ struct HistoryView: View {
                 Button("登录") { showLogin = true }
                     .font(.caption)
                     .fontWeight(.semibold)
+                    .foregroundColor(AnimerepTokens.accent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .glassPill()
             }
             .padding(.horizontal)
             .padding(.vertical, 8)

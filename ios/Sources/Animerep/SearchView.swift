@@ -47,6 +47,10 @@ struct SearchView: View {
                         Task { await search() }
                     }
                     .fontWeight(.semibold)
+                    .foregroundColor(AnimerepTokens.accent)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .glassPill()
                 }
                 .padding()
 

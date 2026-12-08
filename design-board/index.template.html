@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>动漫共和国 App v1.0.2 设计预览</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #EDEEF0; color: #1C1C22; padding: 28px 18px 48px; }
+  .wrap { max-width: 1280px; margin: 0 auto; }
+  h1 { font-family: Georgia, "Times New Roman", serif; font-size: 30px; margin-bottom: 6px; }
+  .sub { color: #5A5B64; font-size: 14px; line-height: 1.7; max-width: 900px; }
+  .sub b { color: #1C1C22; }
+  .frames { display: flex; flex-wrap: wrap; gap: 28px; margin-top: 26px; justify-content: center; }
+  .frame-col { width: 390px; max-width: 100%; }
+  .frame-col h2 { font-size: 17px; margin-bottom: 4px; }
+  .frame-col p.cap { color: #5A5B64; font-size: 12.5px; line-height: 1.6; margin-bottom: 10px; min-height: 36px; }
+  /* 手机框：只有边框与圆角，框内不画假状态栏 */
+  .phone { width: 390px; max-width: 100%; height: 780px; border: 10px solid #111; border-radius: 48px; overflow: hidden; position: relative; background: #F4F5F7; box-shadow: 0 18px 40px rgba(0,0,0,.18); }
+  .screen { width: 100%; height: 100%; overflow: hidden; position: relative; display: flex; flex-direction: column; }
+  .screen.dark { background: #0B0F1A; color: #F4F5F7; }
+  .serif { font-family: Georgia, "Times New Roman", serif; }
+  .tabbar { position: absolute; left: 50%; transform: translateX(-50%); bottom: 14px; width: 330px; height: 56px; border-radius: 28px; background: rgba(255,255,255,.72); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); box-shadow: 0 6px 20px rgba(0,0,0,.14); display: flex; align-items: center; justify-content: space-around; font-size: 11px; color: #5A5B64; z-index: 5; }
+  .tabbar .on { color: #0A84FF; font-weight: 700; }
+  .tabbar span { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+  .tabbar i { font-style: normal; font-size: 19px; line-height: 1; }
+
+  /* ===== 首页 ===== */
+  .home-title { font-family: Georgia, "Times New Roman", serif; font-weight: 700; font-size: 39px; color: #1C1C22; padding: 46px 16px 0 16px; line-height: 1; }
+  .carousel { margin: 16px 16px 0; height: 198px; border-radius: 20px; overflow: hidden; position: relative; background: #000; }
+  .carousel img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .carousel .dots { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); display: flex; gap: 5px; }
+  .carousel .dots b { width: 6px; height: 6px; border-radius: 50%; background: rgba(255,255,255,.45); }
+  .carousel .dots b.on { background: #fff; }
+  .carousel .mute { position: absolute; top: 10px; right: 10px; background: rgba(0,0,0,.45); color: #fff; font-size: 11px; padding: 3px 8px; border-radius: 10px; }
+  .chips { display: flex; gap: 8px; padding: 14px 16px 0; overflow: hidden; white-space: nowrap; }
+  .chip { padding: 9px 16px; border-radius: 999px; font-size: 15px; background: #000; color: rgba(255,255,255,.72); } /* v1.0.1 bug 修：未选 chip 原来是黑底深灰字看不清，改白 72% */
+  .chip.on { background: rgba(236,72,153,.55); backdrop-filter: blur(14px) saturate(1.5); -webkit-backdrop-filter: blur(14px) saturate(1.5); border: 1px solid rgba(255,255,255,.35); box-shadow: inset 0 1px 0 rgba(255,255,255,.4); color: #fff; font-weight: 600; } /* 选中改粉色液态玻璃（用户 10:50 定，原版是亮蓝） */
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 14px 16px 0; }
+  .card img { width: 100%; aspect-ratio: 3/4; object-fit: cover; border-radius: 14px; display: block; background: #222; }
+  .card .cover { position: relative; }
+  .card .badge { position: absolute; left: 6px; bottom: 6px; background: rgba(0,0,0,.65); color: #fff; font-size: 10.5px; padding: 2px 7px; border-radius: 8px; max-width: 92%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card .t { font-size: 14px; font-weight: 600; margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card .ty { font-size: 12px; color: #8A8B94; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* ===== 详情页 ===== */
+  .detail-scroll { flex: 1; overflow: hidden; padding-bottom: 8px; }
+  .back { padding: 14px 16px 0; font-size: 22px; color: #F4F5F7; }
+  .poster { width: 220px; aspect-ratio: 3/4; margin: 6px auto 0; border-radius: 20px; overflow: hidden; position: relative; box-shadow: 0 12px 28px rgba(0,0,0,.5); background: #171C28; }
+  .poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .playbtn { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); width: 64px; height: 64px; border-radius: 50%; background: #EA3E3C; display: flex; align-items: center; justify-content: center; box-shadow: 0 6px 18px rgba(234,62,60,.55); }
+  .playbtn::after { content: ""; border-left: 20px solid #fff; border-top: 12px solid transparent; border-bottom: 12px solid transparent; margin-left: 6px; }
+  .tabs { display: flex; gap: 24px; padding: 18px 16px 0; font-size: 16px; color: #9AA3B2; align-items: center; }
+  .tabs .on { color: #F4F5F7; font-weight: 600; border-bottom: 2px solid #EA3E3C; padding-bottom: 6px; }
+  .tabs .cmt { margin-left: auto; font-size: 18px; }
+  .d-title { padding: 14px 16px 0; font-size: 25px; font-weight: 700; font-family: Georgia, "Times New Roman", serif; }
+  .d-title b { color: #EA3E3C; font-size: 20px; margin-left: 8px; }
+  .d-meta { padding: 8px 16px 0; font-size: 13.5px; color: #9AA3B2; }
+  .actions { display: flex; padding: 16px 16px 0; }
+  .actions div { flex: 1; text-align: center; color: #EA3E3C; font-size: 13px; }
+  .actions i { display: block; font-style: normal; font-size: 22px; margin-bottom: 5px; }
+  .eps-head { display: flex; align-items: baseline; padding: 18px 16px 0; }
+  .eps-head .h { font-family: Georgia, "Times New Roman", serif; font-size: 20px; font-weight: 700; }
+  .eps-head .more { font-size: 12.5px; color: #9AA3B2; margin-left: 8px; }
+  .eps-head .upd { margin-left: auto; font-size: 12.5px; color: #9AA3B2; }
+  .eps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; padding: 12px 16px 0; }
+  .eps span { background: #171C28; border-radius: 10px; text-align: center; padding: 10px 0; font-size: 15px; font-family: ui-monospace, Menlo, monospace; font-weight: 600; }
+  .eps span.on { background: transparent; border: 1.5px solid #EA3E3C; color: #EA3E3C; }
+  .rec-head { padding: 18px 16px 0; font-family: Georgia, "Times New Roman", serif; font-size: 20px; font-weight: 700; }
+  .rec { display: flex; gap: 12px; padding: 12px 16px 0; overflow: hidden; }
+  .rec div { width: 96px; flex-shrink: 0; }
+  .rec img { width: 96px; aspect-ratio: 3/4; object-fit: cover; border-radius: 12px; display: block; background: #171C28; }
+  .rec p { font-size: 12.5px; margin-top: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .danmu { display: flex; gap: 10px; padding: 10px 16px 12px; background: #0B0F1A; align-items: center; }
+  .danmu .input { flex: 1; background: #171C28; border-radius: 20px; padding: 10px 14px; color: #6B7280; font-size: 14px; }
+  .danmu .send { width: 40px; height: 40px; border-radius: 50%; background: #EA3E3C; color: #fff; display: flex; align-items: center; justify-content: center; font-size: 17px; }
+
+  /* ===== 播放器 ===== */
+  .video-area { position: relative; background: #000; aspect-ratio: 16/9; margin-top: 10px; }
+  .video-area img { width: 100%; height: 100%; object-fit: cover; opacity: .85; display: block; }
+  .video-area .bigplay { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); width: 56px; height: 56px; border-radius: 50%; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; }
+  .video-area .bigplay::after { content: ""; border-left: 18px solid #fff; border-top: 11px solid transparent; border-bottom: 11px solid transparent; margin-left: 5px; }
+  .controls { position: absolute; left: 0; right: 0; bottom: 0; padding: 26px 12px 8px; background: linear-gradient(transparent, rgba(0,0,0,.75)); color: #fff; font-size: 12px; }
+  .controls .bar { height: 3px; background: rgba(255,255,255,.35); border-radius: 2px; margin-bottom: 8px; position: relative; }
+  .controls .bar i { position: absolute; left: 0; top: 0; bottom: 0; width: 52%; background: #EA3E3C; border-radius: 2px; }
+  .controls .row { display: flex; justify-content: space-between; }
+  .p-title { padding: 14px 16px 0; font-size: 18px; font-weight: 700; font-family: Georgia, "Times New Roman", serif; }
+  .p-sub { padding: 4px 16px 0; font-size: 13px; color: #9AA3B2; }
+  .q-head { padding: 16px 16px 0; font-size: 14px; color: #9AA3B2; }
+  .q-chips { display: flex; gap: 8px; padding: 10px 16px 0; flex-wrap: wrap; }
+  .q { padding: 8px 14px; border-radius: 10px; background: #171C28; color: #F4F5F7; font-size: 14px; }
+  .q.on { border: 1.5px solid #EA3E3C; color: #EA3E3C; background: transparent; }
+  .q small { display: block; font-size: 11px; color: #9AA3B2; margin-top: 2px; }
+  .p-eps { display: flex; gap: 8px; padding: 12px 16px 0; overflow: hidden; }
+  .p-eps span { min-width: 44px; text-align: center; padding: 9px 0; background: #171C28; border-radius: 10px; font-size: 14px; font-family: ui-monospace, Menlo, monospace; }
+  .p-eps span.on { border: 1.5px solid #EA3E3C; color: #EA3E3C; background: transparent; }
+  .p-note { margin: 16px; padding: 12px; background: #171C28; border-radius: 12px; font-size: 12.5px; color: #9AA3B2; line-height: 1.7; }
+
+  .legend li .pink { color: #EC4899; font-weight: 700; }
+
+  /* ===== 横屏播放器（宽框） ===== */
+  .frame-col.wide { width: 860px; max-width: 100%; }
+  .phone-ls { width: 780px; max-width: 100%; height: 392px; border: 10px solid #111; border-radius: 36px; overflow: hidden; position: relative; background: #000; box-shadow: 0 18px 40px rgba(0,0,0,.18); }
+  .ls-screen { width: 100%; height: 100%; position: relative; overflow: hidden; color: #fff; }
+  .ls-bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .ls-dm { position: absolute; font-size: 17px; font-weight: 600; color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.9); white-space: nowrap; }
+  .ls-top { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 10px; padding: 12px 16px 26px; background: linear-gradient(rgba(0,0,0,.55), transparent); font-size: 15px; }
+  .ls-back { font-size: 26px; line-height: 1; }
+  .ls-title { flex: 1; text-align: center; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ls-ic { font-size: 13px; font-weight: 600; padding: 6px 10px; border-radius: 14px; background: rgba(28,28,34,.42); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid rgba(255,255,255,.25); box-shadow: inset 0 1px 0 rgba(255,255,255,.22); }
+  .ls-lock { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); width: 44px; height: 44px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; background: rgba(28,28,34,.42); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid rgba(255,255,255,.25); box-shadow: inset 0 1px 0 rgba(255,255,255,.22); }
+  .ls-panel { position: absolute; right: 70px; top: 56px; bottom: 78px; width: 148px; border-radius: 14px; padding: 12px; background: rgba(28,28,34,.5); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); border: 1px solid rgba(255,255,255,.22); box-shadow: inset 0 1px 0 rgba(255,255,255,.22); display: flex; flex-direction: column; gap: 7px; overflow: hidden; }
+  .ls-pt { color: #EA3E3C; font-weight: 700; font-size: 14px; }
+  .ls-ep { background: rgba(255,255,255,.12); border-radius: 10px; text-align: center; padding: 8px 0; font-size: 14px; }
+  .ls-ep.on { border: 1.5px solid #EA3E3C; color: #EA3E3C; background: transparent; }
+  .ls-sub { position: absolute; left: 0; right: 240px; bottom: 66px; text-align: center; font-size: 17px; font-weight: 600; text-shadow: 0 1px 3px rgba(0,0,0,.9); }
+  .ls-bottom { position: absolute; left: 0; right: 0; bottom: 0; padding: 0 16px 12px; background: linear-gradient(transparent, rgba(0,0,0,.6)); }
+  .ls-prog { height: 4px; background: rgba(255,255,255,.35); border-radius: 2px; margin-bottom: 8px; position: relative; }
+  .ls-prog i { position: absolute; left: 0; top: 0; bottom: 0; background: #EA3E3C; border-radius: 2px; }
+  .ls-row { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
+  .ls-time { font-size: 12px; font-variant-numeric: tabular-nums; margin: 0 4px; }
+  .ls-sp { flex: 1; }
+  .ls-pill { padding: 6px 10px; border-radius: 14px; background: rgba(28,28,34,.42); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid rgba(255,255,255,.22); box-shadow: inset 0 1px 0 rgba(255,255,255,.22); }
+  .ls-pill.on { color: #EA3E3C; }
+
+  /* ===== 全部视频筛选页 ===== */
+  .av-head { display: flex; align-items: center; padding: 14px 16px 0; font-size: 22px; color: #F4F5F7; }
+  .av-head span { flex: 1; text-align: center; font-family: Georgia, "Times New Roman", serif; font-size: 20px; font-weight: 700; color: #EA3E3C; margin-right: 22px; }
+  .av-row { display: flex; gap: 8px; align-items: center; padding: 12px 16px 0; overflow: hidden; white-space: nowrap; }
+  .av-lab { font-size: 14px; font-weight: 600; color: #9AA3B2; width: 36px; flex-shrink: 0; }
+  .av-pill { padding: 7px 12px; border-radius: 10px; font-size: 14px; color: #9AA3B2; background: rgba(23,28,40,.6); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,.14); flex-shrink: 0; }
+  .av-pill.on { color: #EA3E3C; border: 1.5px solid #EA3E3C; background: transparent; }
+  .av-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 14px 16px 0; }
+  .av-card img { width: 100%; aspect-ratio: 3/4; object-fit: cover; border-radius: 12px; display: block; background: #171C28; }
+  .av-cover { position: relative; }
+  .av-badge { position: absolute; left: 5px; bottom: 5px; background: rgba(0,0,0,.65); color: #fff; font-size: 10px; padding: 2px 6px; border-radius: 7px; max-width: 92%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .av-card p { font-size: 12.5px; margin-top: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* ===== 图例与说明 ===== */
+  .legend { margin-top: 34px; background: #FCFCFD; border-radius: 20px; padding: 22px 24px; }
+  .legend h2 { font-size: 19px; margin-bottom: 12px; font-family: Georgia, "Times New Roman", serif; }
+  .legend h3 { font-size: 15px; margin: 16px 0 6px; }
+  .legend ul { margin-left: 20px; font-size: 14px; line-height: 1.9; color: #1C1C22; }
+  .legend li b { color: #D23230; }
+  .legend li .blue { color: #0A84FF; font-weight: 700; }
+  .foot { margin-top: 18px; font-size: 13px; color: #8A8B94; line-height: 1.8; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>动漫共和国 App v1.0.2 设计预览</h1>
+  <p class="sub">先看设计、批了再出包。五个屏的样子按下面画，<b>页面结构按用户发的原版截图走</b>，<b>设计语言按 lizikun 来</b>（颜色、字体、卡片、圆角、间距、品牌感，只借语言，不搬音乐功能）。封面图全部是真实接口返回的图（仙逆、万古神帝等），轮播视频画面是用户给的 4 个视频里的第 1 个的首帧。手机框里<b>不画假状态栏</b>，用系统自带的。</p>
+
+  <div class="frames">
+    <!-- ============ 首页 ============ -->
+    <div class="frame-col">
+      <h2>① 首页</h2>
+      <p class="cap">纸面底 #F4F5F7，大标题 <b>limi</b> 用 serif 大标题 39pt；视频轮播 16:9 圆角 20，无标题；频道 chips 选中粉色液态玻璃、未选黑底浅色字；两列竖版卡片，角标压在图内。</p>
+      <div class="phone"><div class="screen">
+        <div class="home-title">limi</div>
+        <div class="carousel">
+          <img src="data:image/jpeg;base64,{{POSTER1}}" alt="轮播视频首帧">
+          <div class="mute">静音 · 循环</div>
+          <div class="dots"><b class="on"></b><b></b><b></b><b></b></div>
+        </div>
+        <div class="chips">
+          <span class="chip on">全部</span><span class="chip">日漫</span><span class="chip">国漫</span><span class="chip">剧场</span><span class="chip">美漫</span><span class="chip">特摄</span>
+        </div>
+        <div class="grid">
+          <div class="card"><div class="cover"><img src="https://p0.meituan.net/imgupload/6a644923e322cfb24112c1eee1c3cee558423.jpg"><span class="badge">43|周二10:00更</span></div><div class="t">万古神帝</div><div class="ty">小说改,玄幻</div></div>
+          <div class="card"><div class="cover"><img src="http://p2-ad.adukwai.com/udata/pkg/ec3c96b734424f94a2ea0209fd03d35d.jpg"><span class="badge">401|二六10:00更</span></div><div class="t">炼气十万年</div><div class="ty">搞笑,奇幻</div></div>
+          <div class="card"><div class="cover"><img src="https://vcover-hz-pic.puui.qpic.cn/vcover_hz_pic/0/mzc00200es4cb0p1794894978055/750?imageMogr2/thumbnail/400x"><span class="badge">17|一二三10:00更</span></div><div class="t">天启之门</div><div class="ty">奇幻</div></div>
+          <div class="card"><div class="cover"><img src="https://p0.meituan.net/imgupload/44ab9c45fced37469485b2cefbe6c19254309.jpg"><span class="badge">14</span></div><div class="t">傲风</div><div class="ty">小说改,玄幻</div></div>
+        </div>
+        <div class="tabbar">
+          <span class="on"><i>⌂</i>首页</span><span><i>⌕</i>搜索</span><span><i>◷</i>历史</span><span><i>◉</i>我的</span>
+        </div>
+      </div></div>
+    </div>
+
+    <!-- ============ 详情页 ============ -->
+    <div class="frame-col">
+      <h2>② 详情页（仙逆）</h2>
+      <p class="cap">深 navy 底 #0B0F1A，大居中海报 3:4 + 中央红色播放按钮；简介/评论 tab（评论 14712 为真实数）；标题 + 红色评分 8.0（stars=4 × 2）；剧集数字方块；底部弹幕条。无 VIP 横幅。</p>
+      <div class="phone"><div class="screen dark">
+        <div class="detail-scroll">
+          <div class="back">‹</div>
+          <div class="poster"><img src="http://p4-ad.adukwai.com/udata/pkg/b42b84e055664131a951b1ad05d3dd81.png"><div class="playbtn"></div></div>
+          <div class="tabs"><span class="on">简介</span><span>评论 14712</span><span class="cmt">💬</span></div>
+          <div class="d-title">仙逆<b>8.0</b></div>
+          <div class="d-meta">2023 / 大陆 / 玄幻，战斗，小说改，奇幻</div>
+          <div class="actions">
+            <div><i>✎</i>反馈</div>
+            <div><i>↓</i>下载</div>
+            <div><i>☆</i>收藏</div>
+            <div><i>↗</i>分享</div>
+          </div>
+          <div class="eps-head"><span class="h">剧集</span><span class="more">查看视频详情 ›</span><span class="upd">170|周日18:40更</span></div>
+          <div class="eps"><span class="on">1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span><span>9</span><span>10</span></div>
+          <div class="rec-head">热门推荐</div>
+          <div class="rec">
+            <div><img src="https://p0.meituan.net/imgupload/6a644923e322cfb24112c1eee1c3cee558423.jpg"><p>万古神帝</p></div>
+            <div><img src="http://p2-ad.adukwai.com/udata/pkg/ec3c96b734424f94a2ea0209fd03d35d.jpg"><p>炼气十万年</p></div>
+            <div><img src="https://p0.meituan.net/sharerelationpicture/79bbf923d4c2ae72d39f1f5e87c339f2214131.jpg"><p>吞噬星空</p></div>
+            <div><img src="https://p0.meituan.net/imgupload/44ab9c45fced37469485b2cefbe6c19254309.jpg"><p>傲风</p></div>
+          </div>
+        </div>
+        <div class="danmu"><div class="input">发送弹幕...</div><div class="send">➤</div></div>
+      </div></div>
+    </div>
+
+    <!-- ============ 播放器 ============ -->
+    <div class="frame-col">
+      <h2>③ 播放器（网页播放器）</h2>
+      <p class="cap">WKWebView 加载内置 HTML5 播放页，&lt;video&gt; 原生控制条；画质菜单只显示真实解析出的清晰度——仙逆每集只有“1080P 高清”一条，所以菜单里只有这一项，不编 720P/480P。</p>
+      <div class="phone"><div class="screen dark">
+        <div class="video-area">
+          <img src="data:image/jpeg;base64,{{POSTER2}}" alt="播放画面">
+          <div class="bigplay"></div>
+          <div class="controls">
+            <div class="bar"><i></i></div>
+            <div class="row"><span>▶　12:34 / 24:00</span><span>画中画　⛶</span></div>
+          </div>
+        </div>
+        <div class="p-title">仙逆 · 第01集</div>
+        <div class="p-sub">正在播放：1080P 高清 · 播放进度 12:34 · 每 30 秒上报观看历史</div>
+        <div class="q-head">画质（真实解析结果）</div>
+        <div class="q-chips">
+          <div class="q on">✓ 1080P 高清<small>1920×1080</small></div>
+        </div>
+        <div class="q-head">分集</div>
+        <div class="p-eps"><span class="on">1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span></div>
+        <div class="p-note">多清晰度时菜单里会出现全部真实清晰度（点选切换并保留进度）；只有一个清晰度时只显示当前这一个。解析链路不变，只换呈现层。</div>
+      </div></div>
+    </div>
+  </div>
+
+
+    <!-- ============ 横屏播放器 ============ -->
+    <div class="frame-col wide">
+      <h2>④ 横屏播放器（网页播放器横屏）</h2>
+      <p class="cap">横屏时播放页换自定义控制条（竖屏仍用原生 controls）：顶部返回 + 标题 + 投屏/分享/更多；底部暂停、下一集、时间、弹幕、比例、倍速、清晰度、选集；右侧选集面板（当前集红框）；右侧中部锁屏；3.5 秒无操作自动藏条，点画面再出来。弹幕是接口真实拉的（“慕名而来”“十刷十刷！！！”），字幕只显示流里自带的。</p>
+      <div class="phone-ls"><div class="ls-screen">
+        <img class="ls-bg" src="http://p4-ad.adukwai.com/udata/pkg/b42b84e055664131a951b1ad05d3dd81.png" alt="播放画面">
+        <div class="ls-dm" style="top:26px;left:28%">慕名而来</div>
+        <div class="ls-dm" style="top:56px;left:52%">十刷十刷！！！</div>
+        <div class="ls-top"><span class="ls-back">‹</span><span class="ls-title">魔法少女育成计划 restart - 第01集</span><span class="ls-ic">投屏</span><span class="ls-ic">分享</span><span class="ls-ic">⋮</span></div>
+        <div class="ls-lock">锁</div>
+        <div class="ls-panel">
+          <div class="ls-pt">选集</div>
+          <span class="ls-ep on">1</span><span class="ls-ep">2</span><span class="ls-ep">3</span><span class="ls-ep">4</span><span class="ls-ep">5</span><span class="ls-ep">6</span>
+        </div>
+        <div class="ls-sub">— 妈妈 我们回家啦</div>
+        <div class="ls-bottom">
+          <div class="ls-prog"><i style="width:38%"></i></div>
+          <div class="ls-row"><span>❚❚</span><span>»</span><span class="ls-time">00:09/23:51</span><span class="ls-sp"></span><span class="ls-pill on">弹幕</span><span class="ls-pill">比例</span><span class="ls-pill">倍速</span><span class="ls-pill">1080P 高清</span><span class="ls-pill">选集</span></div>
+        </div>
+      </div></div>
+      <p class="cap">其余三个面板：清晰度只显示真实解析出的项（仙逆只有“1080P 高清”一条，不编 4K）；倍速 0.5 / 0.75 / 1.0 / 1.25 / 1.5 / 2.0；比例 自动 / 拉伸 / 裁剪。更多（⋮）里只有真实能做的项：收藏 / 下载本集 / 复制标题。</p>
+    </div>
+
+    <!-- ============ 全部视频 ============ -->
+    <div class="frame-col">
+      <h2>⑤ 全部视频（筛选页）</h2>
+      <p class="cap">深色页，顶部红色标题“全部视频”；四行筛选全接真实接口：类型/地区/年份选项取 /app/channel/ 每频道带的真实值，排序 最新 addtime / 最热 hits / 高分 stars；下面三列竖版卡片，角标是更新信息。入口在首页频道行末尾的“全部视频 ›”。</p>
+      <div class="phone"><div class="screen dark">
+        <div class="av-head">‹<span>全部视频</span></div>
+        <div class="av-row"><span class="av-lab">类型</span><span class="av-pill on">全部类型</span><span class="av-pill">玄幻</span><span class="av-pill">奇幻</span><span class="av-pill">冒险</span><span class="av-pill">猎奇</span></div>
+        <div class="av-row"><span class="av-lab">地区</span><span class="av-pill on">全部地区</span><span class="av-pill">大陆</span></div>
+        <div class="av-row"><span class="av-lab">年份</span><span class="av-pill on">全部年份</span><span class="av-pill">2026</span><span class="av-pill">2025</span><span class="av-pill">2024</span><span class="av-pill">2023</span></div>
+        <div class="av-row"><span class="av-lab">排序</span><span class="av-pill on">最新</span><span class="av-pill">最热</span><span class="av-pill">高分</span></div>
+        <div class="av-grid">
+          <div class="av-card"><div class="av-cover"><img src="https://p0.meituan.net/imgupload/6a644923e322cfb24112c1eee1c3cee558423.jpg"><span class="av-badge">43|周二10:00更</span></div><p>万古神帝</p></div>
+          <div class="av-card"><div class="av-cover"><img src="http://p2-ad.adukwai.com/udata/pkg/ec3c96b734424f94a2ea0209fd03d35d.jpg"><span class="av-badge">更新至第14集</span></div><p>炼气十万年</p></div>
+          <div class="av-card"><div class="av-cover"><img src="https://p0.meituan.net/sharerelationpicture/79bbf923d4c2ae72d39f1f5e87c339f2214131.jpg"><span class="av-badge">更新至第10集</span></div><p>吞噬星空</p></div>
+          <div class="av-card"><div class="av-cover"><img src="http://p4-ad.adukwai.com/udata/pkg/b42b84e055664131a951b1ad05d3dd81.png"><span class="av-badge">170|周日18:40更</span></div><p>仙逆</p></div>
+          <div class="av-card"><div class="av-cover"><img src="https://p0.meituan.net/imgupload/44ab9c45fced37469485b2cefbe6c19254309.jpg"><span class="av-badge">BD 1080P</span></div><p>傲风</p></div>
+          <div class="av-card"><div class="av-cover"><img src="https://vcover-hz-pic.puui.qpic.cn/vcover_hz_pic/0/mzc00200es4cb0p1794894978055/750?imageMogr2/thumbnail/400x"><span class="av-badge">更新至第14集</span></div><p>天启之门</p></div>
+        </div>
+      </div></div>
+    </div>
+
+  <!-- ============ 图例 ============ -->
+  <div class="legend">
+    <h2>哪些是 lizikun 风格的沿用，哪些是按原版截图结构做的</h2>
+    <h3>lizikun 沿用（设计语言）</h3>
+    <ul>
+      <li><b>颜色</b>：纸面底 #F4F5F7、卡片 #FCFCFD、墨色字 #1C1C22、次级字 #5A5B64 / #8A8B94；<b>唯一 accent 是网易云红 #EA3E3C</b>（评分、选中态红框、播放按钮、发送按钮都用它）。</li>
+      <li><b>字体</b>：大标题用 serif（lizikun 的 Fraunces 未随本包提供，App 里用系统 serif 近似，中文由系统字体兜底）；正文系统字体；分集数字用等宽字体。</li>
+      <li><b>字号级数</b>：12 / 13 / 14 / 16 / 20 / 25 / 31 / 39（1.25 级数）；<b>圆角</b>：10 / 14 / 20 / 28。</li>
+      <li><b>卡片</b>：浅色卡片底 + 大圆角；深色页（详情/播放器）用同一套 token 的深色映射（底 #0B0F1A、卡片 #171C28）。</li>
+      <li><b>品牌感</b>：首页顶部大标题“limi”就是品牌字标（lizikun 顶栏 LI + LIZI + kun 的做法），只改标题文字，App 图标名与 bundle 显示名不动。</li>
+    </ul>
+    <h3>液态玻璃（2026-12-08 10:42 定，全部按钮）</h3>
+    <ul>
+      <li>App 里全部按钮都上液态玻璃：iOS 26+ 用 <b>glassEffect</b>（常规 .regular，突出按钮 .clear + tint），低版本 @available 兜底退化成毛玻璃/半透明底，不崩不花。</li>
+      <li>范围：底部 tab 栏（系统 TabView，iOS 26 原生就是玻璃）、频道 chips、卡片角标、详情页反馈/下载/收藏/分享/剧集方块/弹幕发送、登录/注册按钮、横屏播放器全部按钮与四个功能面板选项（播放页里用 CSS 玻璃：半透明 + blur 18px + 高光边）。</li>
+      <li>玻璃只是效果层，颜色与结构不动：<b>唯一 accent 仍是网易云红 #EA3E3C</b>；频道 chips 选中态是例外——<span class="pink">粉色液态玻璃 #EC4899</span>（用户 10:50 定，原版截图是亮蓝色，已改掉）。</li>
+    </ul>
+    <h3>按原版截图结构做（不照 lizikun）</h3>
+    <ul>
+      <li>首页：大标题左对齐置顶、16:9 轮播、频道 chips、两列竖版卡片 + 图内角标、底部液态玻璃悬浮 tab 栏——结构来自用户发的 4 张原版首页截图。</li>
+      <li>频道 chips 选中态是<span class="pink">粉色液态玻璃 #EC4899</span>（用户 2026-12-08 10:50 定；原版截图是亮蓝色，已按用户要求改掉），未选中黑底 + 浅色字（v1.0.1 黑底黑字 bug 已修，未选文字改白 70%）。</li>
+      <li>详情页：深色主题、大居中海报 + 中央播放按钮、简介/评论 tab、剧集数字方块、热门推荐横滑、底部弹幕条——结构来自用户发的原版详情页截图。</li>
+      <li>播放器：按用户要求做成网页播放器（WKWebView + 内置 HTML5 播放页）。注意：原版 Dart 代码里是 AliyunPlayer 原生、无 WebView，网页播放器是按用户要求做的，不是原版的样子。</li>
+      <li>横屏播放器：横屏换自定义控制条（选集 / 清晰度 / 倍速 / 比例四块做实；投屏用 webkitShowPlaybackTargetPicker，竖屏仍用原生 controls）。弹幕是 GET /app/danmu 按 600 秒窗口拉的真实弹幕，字幕只显示流里自带的。</li>
+      <li>全部视频筛选页：四行筛选全接真实接口（类型/地区/年份选项取 /app/channel/，排序 最新 addtime / 最热 hits / 高分 stars）；入口在首页频道行末尾的“全部视频 ›”。</li>
+      <li>反馈：详情页反馈按钮点按直接解码 bundle 里的群二维码、跳转 QQ 申请入群（QQ 群“kun 软件反馈”724899514，加群链接是二维码里解出的 https://qm.qq.com/q/p2JzZr6DpS）；解不出链接或没装 QQ 时显示二维码页 + 复制群号兜底。不再调动漫共和国的 /app/feedbacks/create。</li>
+    </ul>
+    <h3>明确不做的</h3>
+    <ul>
+      <li><b>无 VIP 横幅</b>：详情页里“看激励视频可领 vip 会员”的金色横幅整个删掉，不做任何 VIP 入口。</li>
+      <li><b>不画假状态栏</b>：截图顶部的时间/信号/电池不抄进界面，用系统自带的。</li>
+      <li><b>轮播不加假标题</b>：4 个视频本身没有标题/副标题，轮播卡片只放视频画面；点按全屏带声音播放。</li>
+      <li><b>不编画质</b>：只有一个清晰度时菜单只显示当前清晰度；评分 8.0 是 stars=4 × 2 换算（推断，如不对再改）；热门推荐用同频道列表补（详情接口无推荐字段）。</li>
+      <li><b>登录系统自建（2026-12-08 10:28 定，部署卡住 10:48）</b>：Cloudflare Workers + D1 免费版自建账号系统，注册三步（图形验证码 → 邮箱验证码 → 注册）；后端代码已写好、本地全接口实测通过，但 Worker 还没部署上线（一张 Cloudflare 确认卡被点了拒绝，部署停了），发邮件用的 Resend 免费版 API key 也还没拿到（需用户去 Resend 注册；未验证域名时只能发给账号本人邮箱）。所以 <b>v1.0.2 仍先用动漫共和国的登录/注册接口</b>，等 Worker 上线后再切。</li>
+    </ul>
+  </div>
+  <p class="foot">v1.0.2（build 3）代码已按这套设计写好：首页布局修复、网页播放器 + 画质选择、详情页改版（下载/收藏/分享/评论/弹幕接真实接口；反馈改走用户 QQ 群“kun 软件反馈”724899514，点按直接跳 QQ 申请入群）、首页视频轮播、limi 标题、横屏播放器（选集/清晰度/倍速/比例/锁屏/弹幕/投屏）、全部视频筛选页、全部按钮液态玻璃、频道 chips 黑底黑字修复 + 选中改粉色液态玻璃、v1.0.1 的修复全部保留。用户点头后一次编译、只发一个 IPA。设计稿文件：design-board/index.html（单文件，离线可看）。</p>
+</div>
+</body>
+</html>
