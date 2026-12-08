@@ -156,18 +156,18 @@ enum AnimerepCrypto {
         query[kSecReturnRef as String] = true
         var item: CFTypeRef?
         if SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-            let key = item as? SecKey
+            let item = item, CFGetTypeID(item) == SecKeyGetTypeID()
         {
-            return key
+            return item as! SecKey
         }
         var add = base
         add[kSecValueData as String] = der
         add[kSecReturnRef as String] = true
         var added: CFTypeRef?
         guard SecItemAdd(add as CFDictionary, &added) == errSecSuccess,
-            let key = added as? SecKey
+            let added = added, CFGetTypeID(added) == SecKeyGetTypeID()
         else { return nil }
-        return key
+        return added as! SecKey
     }
 
     static func rsaEncryptPKCS1(_ data: Data, with key: SecKey) -> Data? {
