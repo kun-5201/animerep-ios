@@ -45,9 +45,6 @@ struct DetailView: View {
     /// 全屏状态（原版 isFullScreenProvider 的做法：全屏是一个状态，
     /// 不是跳新页面；同一个播放器留在详情页里，只是尺寸 + 方向变了）。
     @State private var isPlayerFullscreen = false
-    /// 全屏旋转角度（+90 或 -90，按设备物理方向定；默认 +90）。
-    /// 方向锁定只锁界面旋转，不锁物理方向上报，所以锁定开着也能定方向。
-    @State private var fullscreenRotation: Double = 90
 
     @State private var detail: VideoDetail?
     @State private var isLoading = true
@@ -101,18 +98,6 @@ struct DetailView: View {
     var body: some View {
         GeometryReader { screen in
             let size = screen.size
-            // v1.0.7 全屏帧按真窗口尺寸算：原来按导航内容区尺寸（被导航栏/
-            // 标签栏/安全区吃掉一圈），全屏视频只有 723×342pt、偏左留边
-            //（用户 04:31 截图，换算横屏 2170×1026、左右黑边 172/280px）。
-            // 窗口长边 × 短边，中心换算到本视图坐标系。
-            let windowSize = UIScreen.main.bounds.size
-            let fullscreenSize = CGSize(
-                width: max(windowSize.width, windowSize.height),
-                height: min(windowSize.width, windowSize.height))
-            let globalOrigin = screen.frame(in: .global).origin
-            let fullscreenCenter = CGPoint(
-                x: windowSize.width / 2 - globalOrigin.x,
-                y: windowSize.height / 2 - globalOrigin.y)
             ZStack(alignment: .bottom) {
                 bg.ignoresSafeArea()
                 VStack(spacing: 0) {
@@ -135,17 +120,17 @@ struct DetailView: View {
                         danmuBar
                     }
                 }
-                // 唯一的播放器：一直挂在这里；全屏只是状态 + 尺寸 + 软件旋转，
+                // 唯一的播放器：一直挂在这里；全屏只是状态 + 真转方向，
                 // 不建新页面、不重新接 drawable、不重建播放器。
-                // v1.0.7：全屏帧与中心按真窗口尺寸传进去（见 body 开头），
-                // 画面盖满屏幕、居中。
+                // v1.0.8：真转方向（OrientationLock）后，全屏时界面本身就是
+                // 横屏，screen.size 就是横屏真窗口尺寸，播放器直接盖满；
+                // v1.0.6/v1.0.7 的软件旋转已删——它没真正盖满屏，详情页的
+                // 剧集方块会从旁边漏出来（用户 06:32 截图）。
                 PlayerView(
                     session: playerSession,
                     isFullscreen: isPlayerFullscreen,
                     screenSize: size,
-                    rotationDegrees: fullscreenRotation,
-                    fullscreenSize: fullscreenSize,
-                    fullscreenCenter: fullscreenCenter,
+                    safeAreaInsets: screen.safeAreaInsets,
                     onPlayTapped: { playSelected() },
                     onRequestFullscreen: { enterFullscreen() },
                     onClose: { exitFullscreen() }
@@ -180,6 +165,11 @@ struct DetailView: View {
         .onDisappear {
             // 离开详情页停播（暂停 + 最后上报一次进度）。
             // 全屏是同一页面的状态，不触发 onDisappear，播放不断。
+            // 但左边缘右滑可能在全屏时触发导航返回（已知限制）：这时详情页
+            // 走了，全屏方向锁必须复位回竖屏，别留在横屏。
+            if isPlayerFullscreen {
+                OrientationLock.shared.exitFullscreen()
+            }
             playerSession.stop()
             UIDevice.current.endGeneratingDeviceOrientationNotifications()
         }
@@ -187,7 +177,7 @@ struct DetailView: View {
             // 全屏时跟随设备物理方向翻转画面（方向锁定只锁界面旋转，
             // 不锁物理方向上报，所以锁定开着也能翻）。
             if isPlayerFullscreen {
-                updateFullscreenRotation()
+                OrientationLock.shared.followPhysicalOrientation()
             }
         }
         .onChange(of: playerSession.currentPart) { part in
@@ -211,30 +201,25 @@ struct DetailView: View {
         }
     }
 
-    // MARK: - 顶部播放器（v1.0.6：全屏改状态切换，按原版做法）
+    // MARK: - 顶部播放器（v1.0.8：全屏改真转方向，按原版做法）
 
-    /// 点按全屏：只置全屏状态（isPlayerFullscreen），播放器本身软件旋转
-    /// ±90° 成横屏铺满——不调 UIDevice 强制转方向，方向锁定开着也能放大。
+    /// 点按全屏：先让方向锁切横屏并按物理方向转过去，再置全屏状态
+    ///（isPlayerFullscreen）——播放器尺寸跟着界面一起变，全屏盖满；
+    /// 不调软件旋转，方向锁定开着也能放大（原版 setPreferredOrientations
+    /// 的做法：进全屏限定横屏、出全屏恢复竖屏）。
     private func enterFullscreen() {
-        updateFullscreenRotation()
+        OrientationLock.shared.enterFullscreen()
         withAnimation(.easeInOut(duration: 0.3)) {
             isPlayerFullscreen = true
         }
     }
 
-    /// 全屏返回：取消全屏状态回内嵌竖屏，播放不中断、进度不丢。
+    /// 全屏返回：方向锁回竖屏并转回去，取消全屏状态回内嵌竖屏，
+    /// 播放不中断、进度不丢。
     private func exitFullscreen() {
+        OrientationLock.shared.exitFullscreen()
         withAnimation(.easeInOut(duration: 0.3)) {
             isPlayerFullscreen = false
-        }
-    }
-
-    /// 按设备当前物理方向定全屏旋转方向；竖屏/未知时保持上一次的方向。
-    private func updateFullscreenRotation() {
-        switch UIDevice.current.orientation {
-        case .landscapeLeft: fullscreenRotation = -90
-        case .landscapeRight: fullscreenRotation = 90
-        default: break
         }
     }
 

@@ -1,7 +1,19 @@
 import SwiftUI
 
+/// v1.0.8：全屏真转方向——系统每次转方向都问这里要 mask；
+/// 平时只允许竖屏，全屏时只允许横屏（见 OrientationLock）。
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        OrientationLock.shared.mask
+    }
+}
+
 @main
 struct AnimerepApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var api = APIClient.shared
     // v1.0.4：TabView 带 selection，首页搜索框点按能切到搜索 tab；
     // searchFocusRequest 是首页 → 搜索页的“聚焦输入框”请求位，

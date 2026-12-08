@@ -277,23 +277,17 @@ final class PlayerSession: ObservableObject {
     }
 }
 
-/// 全屏旋转方向：按设备当前物理方向定；竖屏/未知时默认 +90°（顺时针转）。
-/// 方向锁定只锁界面旋转，不锁物理方向上报，所以锁定开着也能定方向。
-func fullscreenRotationDegrees() -> Double {
-    switch UIDevice.current.orientation {
-    case .landscapeLeft: return -90
-    case .landscapeRight: return 90
-    default: return 90
-    }
-}
-
-/// 播放器呈现层（MobileVLCKit，v1.0.4 起；v1.0.6 改成原版全屏做法）。
+/// 播放器呈现层（MobileVLCKit，v1.0.4 起；v1.0.8 改成原版全屏做法）。
 ///
 /// 只有一个形态、一个画面：PlayerView 在详情页里只挂一份，全屏只是
 /// 状态（isFullscreen）——同个 PlayerSession、同个 VLCPlayer、同个
 /// drawable 容器。进全屏时不建新页面、不重新接 drawable、不重建播放器，
-/// 只是把这个视图换成横屏尺寸并软件旋转 ±90°（方向锁定开着也转得动，
-/// 因为不依赖系统转方向）；出全屏变回来。首页轮播仍走 AVPlayer，不动。
+/// 只是真正转方向（OrientationLock：AppDelegate mask 切横屏 +
+/// UIDevice.setValue 强制转方向，方向锁定开着也能转）；出全屏转回竖屏。
+/// 全屏帧就是横屏后的真窗口尺寸，画面盖满屏幕，控制层全盖在视频上面。
+/// v1.0.6/v1.0.7 的软件旋转 ±90° 已删——它没真正盖满屏，详情页的剧集
+/// 方块会从旁边漏出来（用户 06:32 截图：视频只有 2090×1206，右侧漏出
+/// 26–35 号方块）。首页轮播仍走 AVPlayer，不动。
 struct PlayerView: View {
     @ObservedObject var session: PlayerSession
     @ObservedObject private var player: VLCPlayer
@@ -303,16 +297,11 @@ struct PlayerView: View {
     /// 全屏状态（详情页 isPlayerFullscreen；MineView 下载播放恒为 true）。
     let isFullscreen: Bool
     /// 父级 GeometryReader 给的尺寸（详情页内容区 / MineView 全屏 cover）；
-    /// 全屏帧与位置都按它算。
+    /// 真转方向后，全屏时它就是横屏真窗口尺寸，内嵌时是竖屏内容区尺寸。
     let screenSize: CGSize
-    /// 全屏旋转角度（+90 或 -90，详情页按设备物理方向维护；
-    /// MineView 进页时取一次 fullscreenRotationDegrees()）。
-    let rotationDegrees: Double
-    /// 全屏帧与中心（详情页按真窗口尺寸算好传进来；不传时按 screenSize
-    /// 长边 × 短边、中心取 screenSize 中心——MineView 全屏 cover 就是
-    /// 真全屏，沿用旧算法）。
-    let fullscreenSize: CGSize?
-    let fullscreenCenter: CGPoint?
+    /// 父级 GeometryReader 的安全区（横屏时灵动岛一侧、Home Indicator 一侧），
+    /// 全屏控制层按它留边；内嵌时不用。
+    let safeAreaInsets: EdgeInsets
     /// 独立全屏播放（MineView 下载）进页就播的集；详情页内嵌不走这里，
     /// 详情页自己调 session.play()。
     let initialPlay: (group: PlayGroup, part: String, startTime: Double)?
@@ -330,6 +319,9 @@ struct PlayerView: View {
     @State private var hideBarsTask: Task<Void, Never>?
     @State private var locked = false
     @State private var openPanel: PlayerPanel?
+    /// 全屏选集分段 tab（集数超 50 时）：当前分段下标；打开面板时定位到
+    /// 当前集所在分段，点 tab 切换分段（原版 VerticalTabs）。
+    @State private var partSegment = 0
     @State private var showShare = false
     @State private var showMore = false
     @State private var showLogin = false
@@ -341,9 +333,7 @@ struct PlayerView: View {
         session: PlayerSession,
         isFullscreen: Bool,
         screenSize: CGSize,
-        rotationDegrees: Double = 90,
-        fullscreenSize: CGSize? = nil,
-        fullscreenCenter: CGPoint? = nil,
+        safeAreaInsets: EdgeInsets = EdgeInsets(),
         initialPlay: (group: PlayGroup, part: String, startTime: Double)? = nil,
         stopOnDisappear: Bool = false,
         onPlayTapped: (() -> Void)? = nil,
@@ -354,9 +344,7 @@ struct PlayerView: View {
         self._player = ObservedObject(wrappedValue: session.player)
         self.isFullscreen = isFullscreen
         self.screenSize = screenSize
-        self.rotationDegrees = rotationDegrees
-        self.fullscreenSize = fullscreenSize
-        self.fullscreenCenter = fullscreenCenter
+        self.safeAreaInsets = safeAreaInsets
         self.initialPlay = initialPlay
         self.stopOnDisappear = stopOnDisappear
         self.onPlayTapped = onPlayTapped
@@ -364,34 +352,19 @@ struct PlayerView: View {
         self.onClose = onClose
     }
 
-    /// 界面本身是不是横屏（方向锁定关着、用户转了手机时）。
-    private var interfaceIsLandscape: Bool { screenSize.width > screenSize.height }
-    /// 横屏 = 全屏（不管界面转没转过去，全屏永远按横屏控制与裁剪）。
+    /// 横屏 = 全屏（真转方向后，全屏时界面就是横屏）。
     private var isLandscape: Bool { isFullscreen }
-    /// 全屏帧：横屏全屏尺寸（长边 × 短边，盖满屏幕、左右零黑边）；
+    /// 全屏帧：真转方向后 screenSize 就是横屏真窗口尺寸，直接盖满；
     /// 内嵌：宽度 × 16:9。
-    /// v1.0.7：全屏帧优先用详情页传进来的真窗口尺寸——原来按导航内容区
-    /// 尺寸算，被导航栏/标签栏/安全区吃掉一圈，全屏视频只有 723×342pt、
-    /// 偏左留边（用户 04:31 截图）；不传时退回旧算法（MineView 全屏 cover
-    /// 本来就是真全屏）。
     private var frameSize: CGSize {
         if isFullscreen {
-            if let fullscreenSize { return fullscreenSize }
-            return CGSize(
-                width: max(screenSize.width, screenSize.height),
-                height: min(screenSize.width, screenSize.height))
+            return screenSize
         }
         return CGSize(width: screenSize.width, height: screenSize.width * 9 / 16)
     }
-    /// 全屏旋转：界面已是横屏时不用转；界面还是竖屏时软件转 ±90°。
-    private var rotation: Double {
-        isFullscreen && !interfaceIsLandscape ? rotationDegrees : 0
-    }
-    /// 中心：全屏时屏幕中心（v1.0.7：详情页按真窗口中心换算进来，
-    /// 原来按导航内容区中心，画面偏左）；内嵌时页面顶部。
+    /// 中心：全屏时屏幕中心；内嵌时页面顶部。
     private var center: CGPoint {
         if isFullscreen {
-            if let fullscreenCenter { return fullscreenCenter }
             return CGPoint(x: screenSize.width / 2, y: screenSize.height / 2)
         }
         return CGPoint(x: screenSize.width / 2, y: screenSize.width * 9 / 32)
@@ -400,7 +373,6 @@ struct PlayerView: View {
     var body: some View {
         playerArea(containerWidth: frameSize.width)
             .frame(width: frameSize.width, height: frameSize.height)
-            .rotationEffect(.degrees(rotation))
             .position(x: center.x, y: center.y)
             .contentShape(Rectangle())
             .onTapGesture { handlePlayerTap() }
@@ -490,6 +462,7 @@ struct PlayerView: View {
             // 藏掉后用户还要能点返回；v1.0.5 它藏在自动隐藏的顶栏里，
             // 藏掉就点不到了）。44×44 玻璃圆底，点按区够大；放在 tap 手势
             // 容器里面，按钮优先于手势，不会被视频层/弹幕层盖住。
+            // 横屏安全区：灵动岛一侧留边，别顶到岛下面。
             if isFullscreen {
                 VStack {
                     HStack {
@@ -505,8 +478,8 @@ struct PlayerView: View {
                         .buttonStyle(.plain)
                         Spacer()
                     }
-                    .padding(.leading, 12)
-                    .padding(.top, 12)
+                    .padding(.leading, max(12, safeAreaInsets.leading))
+                    .padding(.top, max(12, safeAreaInsets.top))
                     Spacer()
                 }
             }
@@ -696,9 +669,9 @@ struct PlayerView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    .padding(.leading, 54)
-                    .padding(.trailing, 10)
-                    .padding(.top, 8)
+                    .padding(.leading, max(54, safeAreaInsets.leading + 42))
+                    .padding(.trailing, max(10, safeAreaInsets.trailing))
+                    .padding(.top, max(8, safeAreaInsets.top))
                     .background(
                         LinearGradient(
                             colors: [Color.black.opacity(0.55), Color.black.opacity(0)],
@@ -711,7 +684,8 @@ struct PlayerView: View {
                     Spacer()
                     VStack(spacing: 4) {
                         SeekSlider(player: player)
-                            .padding(.horizontal, 14)
+                            .padding(.leading, max(14, safeAreaInsets.leading))
+                            .padding(.trailing, max(14, safeAreaInsets.trailing))
                         HStack(spacing: 2) {
                             Button {
                                 player.togglePlay()
@@ -763,9 +737,10 @@ struct PlayerView: View {
                         }
                         .foregroundColor(.white)
                         .font(.system(size: 13, weight: .semibold))
-                        .padding(.horizontal, 10)
+                        .padding(.leading, max(10, safeAreaInsets.leading))
+                        .padding(.trailing, max(10, safeAreaInsets.trailing))
                     }
-                    .padding(.bottom, 8)
+                    .padding(.bottom, max(8, safeAreaInsets.bottom))
                     .background(
                         LinearGradient(
                             colors: [Color.black.opacity(0), Color.black.opacity(0.6)],
@@ -787,7 +762,7 @@ struct PlayerView: View {
                             .glassIconButton()
                     }
                     .buttonStyle(.plain)
-                    .padding(.trailing, 12)
+                    .padding(.trailing, max(12, safeAreaInsets.trailing))
                 }
             }
             // 已锁定：中央提示，点按解锁。
@@ -828,7 +803,7 @@ struct PlayerView: View {
     /// 按当前状态算出实际生效的画面比例并应用：自动在全屏横屏铺满、
     /// 内嵌竖屏等比；手动拉伸/裁剪不受方向影响。进出全屏、容器尺寸变化、
     /// 手动选模式时都走这里，不要只在初始化时算一次。
-    /// isLandscape = isFullscreen（全屏永远按横屏算，不管界面转没转过去）。
+    /// v1.0.8 真转方向后，全屏时界面就是横屏，isLandscape = isFullscreen。
     private func applyVideoRatio() {
         player.setVideoRatio(session.videoRatio, isLandscape: isLandscape)
     }
@@ -838,57 +813,154 @@ struct PlayerView: View {
             openPanel = nil
             resetHideBarsTimer()
         } else {
+            if panel == .parts {
+                // 打开选集时定位到当前集所在分段（原版打开即在当前集那一段）。
+                let parts = session.group?.part ?? []
+                if let index = parts.firstIndex(of: session.currentPart) {
+                    partSegment = index / 50
+                }
+            }
             openPanel = panel
             hideBarsTask?.cancel()
         }
     }
 
-    /// 功能面板：选集是右侧列表（当前集红框），清晰度/倍速/比例是居中面板。
+    private func closePanel() {
+        openPanel = nil
+        resetHideBarsTimer()
+    }
+
+    /// 全屏选集（原版 FullScreenPartSelector 一比一）：
+    /// 平时不出现；点“选集”才出现，盖在视频右侧、宽 = 屏宽一半，不占位、
+    /// 不挤视频；集数超 50 时左侧分段 tab（1-50、51-100…）+ 右侧集列表，
+    /// 50 集以内直接列表；当前集红色高亮；点集切集不断播（loadPart 只换
+    /// 源，播放器不重建）；点面板外面（左侧透明区）关掉；关掉后视频仍铺满。
+    private var fullscreenPartSelector: some View {
+        let parts = session.group?.part ?? []
+        let pageSize = 50
+        let segmentCount = max(1, (parts.count + pageSize - 1) / pageSize)
+        let segmentParts: [String] = {
+            guard !parts.isEmpty else { return [] }
+            let start = min(partSegment * pageSize, parts.count - 1)
+            let end = min(start + pageSize, parts.count)
+            return Array(parts[start..<end])
+        }()
+        return HStack(spacing: 0) {
+            // 左侧透明区：点按关面板（原版外层 GestureDetector）。
+            Color.black.opacity(0.001)
+                .contentShape(Rectangle())
+                .onTapGesture { closePanel() }
+            VStack(alignment: .leading, spacing: 0) {
+                Text("选集")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundColor(AnimerepTokens.accent)
+                    .padding(.leading, 14)
+                    .padding(.trailing, max(14, safeAreaInsets.trailing))
+                    .padding(.top, 12)
+                    .padding(.bottom, 8)
+                if segmentCount > 1 {
+                    HStack(alignment: .top, spacing: 0) {
+                        // 左侧分段 tab（原版 style2 的 VerticalTabs）。
+                        ScrollView {
+                            VStack(spacing: 4) {
+                                ForEach(0..<segmentCount, id: \.self) { index in
+                                    let start = index * pageSize + 1
+                                    let end = min((index + 1) * pageSize, parts.count)
+                                    Button {
+                                        partSegment = index
+                                    } label: {
+                                        Text("\(start)-\(end)")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundColor(
+                                                partSegment == index
+                                                    ? AnimerepTokens.accent
+                                                    : Color.white.opacity(0.75))
+                                            .frame(width: 64, height: 36)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 8)
+                                                    .fill(
+                                                        partSegment == index
+                                                            ? AnimerepTokens.accent.opacity(0.2)
+                                                            : Color.clear)
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        .frame(width: 72)
+                        partGrid(parts: segmentParts, columns: 4)
+                    }
+                } else {
+                    // 50 集以内直接列表（原版 style1）。
+                    partGrid(parts: parts, columns: 5)
+                }
+            }
+            .frame(width: frameSize.width / 2)
+            .frame(maxHeight: .infinity)
+            .background(Color.black.opacity(0.85))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// 选集网格：当前集红色文字 + 红框；点集切集不断播，面板随即关掉。
+    /// 打开时滚到当前集。
+    private func partGrid(parts: [String], columns: Int) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVGrid(
+                    columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns),
+                    spacing: 8
+                ) {
+                    ForEach(parts, id: \.self) { item in
+                        Button {
+                            guard item != session.currentPart else { return }
+                            closePanel()
+                            Task { await session.loadPart(item) }
+                        } label: {
+                            Text(item)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(
+                                    item == session.currentPart
+                                        ? AnimerepTokens.accent
+                                        : Color.white.opacity(0.92))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .fill(Color.white.opacity(0.12))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .stroke(
+                                            item == session.currentPart
+                                                ? AnimerepTokens.accent
+                                                : Color.clear,
+                                            lineWidth: 1.5)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .id(item)
+                    }
+                }
+                .padding(.top, 12)
+                .padding(.bottom, 12)
+                .padding(.leading, 12)
+                .padding(.trailing, max(12, safeAreaInsets.trailing))
+            }
+            .onAppear {
+                proxy.scrollTo(session.currentPart, anchor: .center)
+            }
+        }
+    }
+
+    /// 功能面板：选集是原版 FullScreenPartSelector（盖在视频右侧、宽 =
+    /// 屏宽一半）；清晰度/倍速/比例是居中面板。
     private func panelView(_ panel: PlayerPanel) -> some View {
         switch panel {
         case .parts:
-            return AnyView(
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("选集")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(AnimerepTokens.accent)
-                    ScrollView {
-                        VStack(spacing: 8) {
-                            ForEach(session.group?.part ?? [], id: \.self) { item in
-                                Button {
-                                    guard item != session.currentPart else { return }
-                                    openPanel = nil
-                                    Task { await session.loadPart(item) }
-                                } label: {
-                                    Text(item)
-                                        .font(.system(size: 15))
-                                        .foregroundColor(item == session.currentPart ? AnimerepTokens.accent : Color.white.opacity(0.92))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 12)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 10)
-                                                .fill(Color.white.opacity(0.12))
-                                        )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 10)
-                                                .stroke(
-                                                    item == session.currentPart ? AnimerepTokens.accent : Color.clear,
-                                                    lineWidth: 1.5)
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
-                .padding(14)
-                .frame(width: 208)
-                .frame(maxHeight: .infinity)
-                .glassCard(cornerRadius: 14)
-                .padding(.trailing, 12)
-                .padding(.vertical, 64)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            )
+            return AnyView(fullscreenPartSelector)
         case .quality:
             return AnyView(
                 centerPanel(

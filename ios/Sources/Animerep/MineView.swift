@@ -131,7 +131,7 @@ struct MineView: View {
                             session: session,
                             isFullscreen: true,
                             screenSize: proxy.size,
-                            rotationDegrees: fullscreenRotationDegrees(),
+                            safeAreaInsets: proxy.safeAreaInsets,
                             initialPlay: (group: item.group, part: item.part, startTime: 0),
                             stopOnDisappear: true,
                             onClose: { playDownloadItem = nil }
@@ -139,6 +139,10 @@ struct MineView: View {
                     }
                     .ignoresSafeArea()
                     .statusBar(hidden: true)
+                    // 下载播放也是真全屏：进页切横屏、出页回竖屏（和详情页
+                    // 全屏同一套 OrientationLock；关掉即停播见 stopOnDisappear）。
+                    .onAppear { OrientationLock.shared.enterFullscreen() }
+                    .onDisappear { OrientationLock.shared.exitFullscreen() }
                 }
             }
             .confirmationDialog(
