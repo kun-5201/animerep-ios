@@ -1237,3 +1237,56 @@
 - 交付卡点（与 v1.0.4–v1.0.7 同）：IPA 42.7MB 超过 GitHub API 能进仓库的
   上限（422），Release 附件也发不出去；IPA 在本地
   dist/animerep.ipa，SHA256 已验，等主助手发下载链接。
+
+## 19. v1.0.9 改版（2026-12-09，用户 07:47 截图报 v1.0.8 全屏右边漏底色；只修这一项）
+
+- 用户真机报（v1.0.8）：进全屏播《万界独尊》第 01 集（00:08/09:40），
+  截图 1206×555 横屏。视频区约 935×520（16:9，适应模式——用户自己
+  点的，默认 .auto 在横屏是铺满）；播放器画框右边缘停在 x≈1030，
+  右边 x≈1050~1206（约 176px）是一片均匀的 17.0 亮度——详情页的
+  深色底色（darkBackground），不是播放器的纯黑。左边黑边只有约
+  45px（播放器自己的黑底），左右不对称。
+- 根因（代码核对 + 截图复算）：DetailView 的 GeometryReader 在
+  NavigationStack 里给的是安全区尺寸，不是真窗口尺寸；PlayerView
+  全屏帧直接用了它，.ignoresSafeArea() 扩不了一个已经写死的 frame。
+  复算：视频 935×520（16:9）正好是安全区尺寸 756×381pt 里等比适
+  应的大小（677×381pt → 934×526px），画框就是安全区尺寸、摆在窗
+  口原点，右边漏出 874-756=118pt。v1.0.8 的注释“screen.size 就是横
+  屏真窗口尺寸”写错了。
+- 修法（只改帧与中心的来源，比例行为、OrientationLock、选集面板、
+  缓存/进度一律不动）：PlayerView 恢复 fullscreenSize /
+  fullscreenCenter 两个可选参数（v1.0.8 删掉的；不传时退回旧行为），
+  全屏帧与中心优先用传进来的值；DetailView 与 MineView 各自在
+  GeometryReader 里按真窗口尺寸算好传进来——UIScreen.main.bounds
+  取长边 × 短边（防旋转过渡瞬间 bounds 还是竖屏），中心按窗口中心
+  减实测的 global 原点换算到本视图坐标系（不假设 inset 值）。
+  控制层继续按 safeAreaInsets 留边（顶栏、底部栏、锁屏、返回键不压
+  灵动岛和 Home Indicator），v1.0.8 这部分是对的，没动。
+- MineView 核对：下载播放的全屏 cover 里 GeometryReader 虽挂了
+  ignoresSafeArea，但不依赖它，同法显式传了真窗口尺寸与中心。
+- 适应模式修好后应是：左右黑边对称、都是播放器纯黑；铺满模式视频
+  贴满四边；任何模式下屏幕四边都不许露出详情页底色。比例四档
+  （自动/铺满/适应/拉伸）行为没改。
+
+### 19.1 构建记录（v1.0.9，2026-12-09）
+
+- Actions run 48190865430（commit bcb91d3f），9 步全绿一次成功
+  （XcodeGen、pod install 装 MobileVLCKit 3.7.5、加密自测、archive、
+  verify、打包、上传），无构建失败。
+- 交付物 v1.0.9（build 10）：IPA 42,733,439 B，SHA256
+  `d534036cf59e63a300ed3385efeb980386750e6f1d504081ae23751ae8e2bd6e`，
+  包名 com.kun5201.animerep，显示名 limi，1.0.9 build 10，
+  iOS 16.2+，arm64，未签名；MobileVLCKit.framework 已嵌进包里。
+- 独立验包（下载 CI artifact 核对）：Info.plist 的 bundle、显示名 limi、
+  版本、build、最低 iOS 全对；bundle 内含 carousel1–4.mp4、
+  feedback-qq-group.jpg，无 player.html；二进制含兜底 host
+  `bkbfdm.cenmo.fun`、VLCMediaPlayer、OrientationLock、
+  fullscreenSize、fullscreenCenter；无 workers.dev/
+  limi-auth/cloudflare/WebPlayerView/player.html；CI 加密自测通过。
+- 交付卡点（与 v1.0.4–v1.0.8 同）：IPA 42.7MB 超过 GitHub API 能进仓库的
+  上限（422），Release 附件也发不出去；IPA 在本地
+  dist/animerep.ipa，SHA256 已验，等主助手发下载链接。
+- 待真机验证（均未验证，只做了静态核对 + CI）：适应模式左右黑边
+  对称且纯黑、铺满模式视频贴满四边、屏幕四边无详情页底色；点全屏
+  （锁定开着也行）、横屏有画面、点返回回内嵌不断播、翻个面跟物理
+  方向翻转、选集面板、比例每档、切集、弹幕、投屏。
