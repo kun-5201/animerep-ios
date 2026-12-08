@@ -655,3 +655,235 @@
   workers.dev/limi-auth/cloudflare/WebPlayerView/player.html 字面量；
   CI 加密自测通过。
 - dist 提交与 Release v1.0.3（收尾 agent 填提交号与链接）。
+
+## 14. v1.0.4 改版（2026-12-08，用户 19:12 起连报 6 项；一次编译、只发一个 IPA）
+
+### 14.1 方向 pivoted：比例单修 → 接 VLC（用户 19:12–19:15）
+
+- 用户 19:12 报横屏全屏“比例不对”“无法适配全屏幕”（仙逆第 08 集
+  1080P 在播）。已查实画面本身没变形（竖屏截图视频带量得 2.355:1，
+  源就是 1920×816 的 2.35:1），问题是默认 自动=.resizeAspect 等比留边。
+  原定修法：自动按方向自适应（横屏 .resizeAspectFill 铺满、竖屏保持
+  等比），只改比例，v1.0.4 build 5 已派工，比例改动已写进本地代码并
+  推上 main（commit b73fe9f8，Actions run 48048218171，绿），产物未交付。
+- 用户 19:14 又发一张截图（魔法少女育成计划 restart 第 01 集
+  00:05/23:51，横屏）：画面只有 379×199，截图 1206×555——视频只占
+  屏宽 31%、高度 36%，居中一小块，四周全黑；播放器 UI 是满屏的，
+  只有视频层是小的。只改 gravity 修不好这个：层本身尺寸就不对
+  （UIViewRepresentable 没有固有尺寸，VStack 里给不到满屏）。
+- 用户 19:15 定“接入视频播放器”：v1.0.4 改为接入 VLC
+  （MobileVLCKit）替换分集播放引擎，横屏铺满、竖屏等比、4K hev1
+  靠 ffmpeg 软解。19:21 用户补充“播放视频全部走 VLC”，19:22 又
+  纠正“首页的不用改”——最终分工：只有分集播放（PlayerView /
+  NativePlayer）走 VLC，首页轮播 4 个视频（卡片静音循环 + 点按进
+  正常播放器）保持 AVPlayer 不动。PotPlayer 接不进 App（只有
+  Windows 版、闭源、无 iOS 版/SDK，2026-12-08 已查实并告诉用户）。
+- 动手前已备份 AVPlayer 版到 backup-avplayer-1.0.3/
+  （NativePlayer.swift、PlayerView.swift 原样复制；备份时文件里
+  已含比例自适应改动，不是纯净 1.0.3）。
+
+### 14.2 分集播放改走 VLC（MobileVLCKit 3.7.5，CocoaPods）
+
+- SPM 走不通（稳定版）：master 的 Package.swift 指向 VLCKit 4.0
+  nightly（alpha 预发布）；3.6.0 与 3.7.4 两个 tag 下均无
+  Package.swift（各回 404）；SPM 支持是 2026-08-05 才加的，只在
+  4.0 线。所以走官方稳定路线 CocoaPods：`pod 'MobileVLCKit',
+  '~> 3.7'`（ios/Podfile，platform ios 16.2，use_frameworks!），
+  CI 实测装上 3.7.5（2026-10-31）。Pods/ 不进仓库（gh_animerep.py
+  EXCLUDE_DIRS 加了 Pods；Podfile 要推，Podfile.lock 由 CI 生成）。
+  工作流改成 xcodegen 后 `pod install`，archive 改
+  `-workspace ios/Animerep.xcworkspace`。
+- 新引擎 VLCPlayer.swift（与原来 NativePlayer 同接口）：
+  VLCMediaPlayer + drawable（普通 UIView 容器，layoutSubviews
+  回调尺寸变化）；0.25 秒定时器轮询 currentTime/duration
+  （duration 优先 media.length，取不到时用 currentTime/position
+  推算）；delegate 只处理状态变化（playing 时执行 pending seek、
+  error 时置 errorMessage、ended 回调 onEnded）；load 支持
+  startTime（历史续播用）；URL 归一化含 [ ] 百分号编码（原逻辑照搬）。
+- 比例用 VLC 的画面比例/裁剪实现：fit 清空 aspect + crop；
+  fill 按容器宽高比设 videoCropGeometry；stretch 按容器宽高比设
+  videoAspectRatio；宽高比用 gcd 约分写成 "W:H"；容器尺寸变化时
+  重算。PlayerView 横屏时用外层 GeometryReader 的 proxy 尺寸给
+  playerArea 显式定宽高，保证 drawable 真正满屏；竖屏按宽度 +
+  16:9 正常显示。比例按钮 自动/拉伸/裁剪 照旧能切，videoRatio 是
+  唯一事实来源，每次现算。
+- NativePlayer.swift：删 NativePlayer 类 + NativeVideoLayerView /
+  PlayerLayerContainerView + PiP delegate，保留 SeekSlider /
+  PlayerSeekBar（改绑 VLCPlayer）、DanmuEngine、AirPlayButton、
+  formatPlayerTime、PlayerRatio（gravity() 删了，映射进
+  VLCPlayer.setVideoRatio）。PlayerView 只改 player 类型与画面层
+  （VLCDrawableView），控制层、弹幕、画质菜单、选集、历史上报、
+  出错自动降清晰度都不用重写。CarouselPlayer.swift 不动。
+- 默认清晰度仍优先 H.264（软解 4K 更耗电，1080P 够用），4K 在画质
+  菜单里可选、能播；出错仍自动降清晰度。4K hev1 在 VLC 上能不能播，
+  待真机验（验收重点）。
+- 已知限制：VLCKit 3.7.4 公开头文件里没有
+  VLCPictureInPictureController，画中画保不住（isPiPSupported =
+  false，按钮自动隐藏）。AirPlay 按钮是独立的 AVRoutePickerView，
+  与引擎无关，保留；后台音频靠 UIBackgroundModes audio +
+  AVAudioSession，尽量保留，待真机验。
+
+### 14.3 推荐页按原版复刻：8 个分区各带查看更多（用户 19:25 定）
+
+- v1.0.3 推荐页只写死了两个分区：推荐·日漫（channel 20）和
+  推荐·国漫（channel 21），各取 weight 前 10 条；“查看更多”只长
+  在 recommendSection 的标题行上，所以只有这两个目录有。
+- 改法：推荐页按 /app/channel/ 返回的全部顶级频道（接口返回的顺序
+  和名字，不硬编码频道名和 id；接口取不到时保留 20/21 兜底）各取
+  weight 前 10 条，标题“推荐·<频道名>”，每个分区标题行右侧常驻
+  “查看更多”，点按进 AllVideosView 并预选该频道；有数据的分区才
+  显示，没数据的跳过，单个分区失败不拖垮整页。实测 /app/channel/
+  共 8 个顶级频道：20 日漫、21 国漫、22 剧场、23 美漫、25 特摄、
+  32 少儿、26 动态漫、27 猜你想看。样式、卡片、横向滚动、查看更多
+  常驻在右都和原来 recommendSection 的做法一致。推荐 chip 默认、
+  轮播、频道 chips、两列网格逻辑不动。
+
+### 14.4 首页加搜索框，按原版复刻（用户 19:27 发原版截图问）
+
+- 原版样子（用户截图为准）：频道 tabs 行下方、轮播图上方；圆角深灰
+  长条，左边放大镜图标 + 占位文字“点击搜索视频”；右边一个红色圆形
+  按钮，里面白色网格图标。点搜索框进搜索页；点红色按钮进全部视频筛选页。
+- 改法：HomeView 加 homeSearchRow（深灰圆角长条
+  AnimerepTokens.darkCard、放大镜 + “点击搜索视频”、右边红色圆形
+  按钮 + 白色 square.grid.2x2.fill）；顶部顺序按原版改成 标题 →
+  频道 chips → 搜索行 → 轮播图 → 分区（原来是标题 → 轮播图 →
+  频道 chips → 分区；为同时满足“chips 行下方、轮播图上方”两个锚点，
+  必须调换 chips 与轮播图顺序）。推荐页和各频道页都显示这一行。
+  AnimerepApp 的 TabView 加 selection 绑定，点首页搜索框切到搜索
+  tab 并让输入框拿到焦点（SearchView 加 focusRequest 绑定 +
+  FocusState，延迟 150 毫秒聚焦，onAppear 兜底）；红按钮进已有的
+  AllVideosView。底部 tab 栏没动，不在首页再造搜索框输入态。
+
+### 14.5 历史记录点按能播放（用户 19:29 报）
+
+- HistoryView 的 historyRow 没有任何点按处理（无 NavigationLink、
+  无 onTapGesture），服务端与本机历史都点不动。
+- 改法：行加 onTapGesture + contentShape，用 NavigationPath 编程式
+  导航进 DetailView（navigationDestination(item:) 要 iOS 17+，
+  本 App 最低 16.2，用 path.append + navigationDestination(for:)；
+  不用 NavigationLink，行样式不变、不多 chevron）。服务端历史行：
+  有嵌套 video 直接用；没有但 vid 有值时构造最小 Video（id / name /
+  pic，其余 nil）进详情页，详情页按 id 拉详情；vid 也没有的行点按
+  无反应（不编假数据）。本机历史行用 vid / name / pic 构造最小
+  Video 进详情页。
+- 进详情页后默认选中历史记的那一集（part，优先匹配历史记的 play 源
+  里含那一集的组，其次任意含那一集的组；找不到如下架才回默认第一集），
+  并从 time_point 处自动续播：DetailView 加 initialPart /
+  initialPlay / resumeTime / autoPlay 四个参数（显式 init；
+  memberwise 跨文件调新参数曾报 extra arguments，CI 报错修出来的）
+  与 PlaySelection.startTime；PlayerView 加 startTime（首次
+  loadPart 时消费一次，切集/重试/换画质不再回跳）；VLCPlayer 的
+  load(urlString:startTime:) 用 pending seek 实现。左滑删除、清空、
+  登录/未登录切换、行样式全部不动。
+
+### 14.6 搜索页按原版截图重做（用户 19:29 发原版搜索页截图）
+
+- 原版样子（用户截图为准）：顶部深灰输入框 + 红色“搜索”文字按钮
+  （我们是底部 tab 页，没有上一页可回，不画假返回箭头）；“热门搜索”
+  标题，下方两列排名：1 仙逆（红底）、2 凡人修仙传 年番（橙底）、
+  3 吞噬星空（黄底）、4 斗破苍穹 年番、5 牧神记、6 沧元图；前三名
+  是彩色数字块，后面是灰色数字；点词条直接搜。“历史记录”标题，
+  右边垃圾桶图标（清空）；下方灰色圆角词条 chips，点词条直接搜。
+- 数据来源（已查实，不编）：热门搜索没有专用接口，原版搜索页就是
+  调 /app/video/list 按 hits 排序取的，空态文案是“当前无热门搜索”
+  ——所以用现有 videoList，sort 传 "hits"，取前 6 个名字；取不到或
+  为空就显示“当前无热门搜索”。截图里的 6 个名字不写死。历史记录是
+  本机搜索关键词：每次成功搜索后把关键词存 UserDefaults（去重、
+  最新在前、最多 20 个）；垃圾桶点按直接清空（原版就是直接清，不弹确认）。
+- 改法（SearchView.swift）：搜索框改深灰圆角长条 + 放大镜，右边
+  红色“搜索”文字按钮；未搜状态不再显示“输入番名搜索”占位，改成
+  原版两块：热门搜索（两列排名，前三红/橙/黄数字块，黄底配墨色字、
+  其余配白字/次级墨色）+ 历史记录（chips 用自定义 FlowLayout
+  自动换行，iOS 16+ Layout 协议）；有搜索结果时只显示结果。
+  focusRequest 聚焦逻辑、搜索结果两列网格、分页、空结果态都不动。
+
+### 14.7 待真机验证（均未验证，只做了静态核对 + CI）
+
+- 4K hev1 是否播了（仙逆 162 集 4K，VLC 软解）；横屏画面是否真正
+  铺满（不要只看比例值，要看画面占满）；比例按钮 自动/拉伸/裁剪
+  切了是否和实际生效的一致；画质菜单仍只列真实解析出的清晰度，
+  切画质保留进度；弹幕（用 currentTime）、选集、历史上报（30 秒 +
+  退出）、出错自动降清晰度。
+- 画中画按钮应已隐藏（预期没有）；AirPlay 投屏、后台音频是否还在。
+- 推荐 8 分区与每个分区的“查看更多”；首页搜索框切 tab 聚焦与
+  红按钮进全部视频；历史点按进详情页、默认选中那一集、从
+  time_point 续播；搜索页热门排名（前三彩色块）与历史 chips、
+  点词条直接搜、垃圾桶清空。
+- 注意（验包时发现，不是故障）：二进制里搜不到“/app/channel/”
+  “X-Token”“apiDecrypt”这几个短字面量的连续字节——与 §13.7 记的
+  “查看更多”短字面量同一种现象：≤15 字节的 Swift 字符串字面量
+  编译器换种形式存（小字符串内联进指令），不是功能缺失；且
+  "top-level"（只在 channels() 里用）在二进制里能搜到，说明
+  channels() 代码在包里。真机上仍要肉眼确认相关入口有字显示、
+  点按有反应。
+
+### 14.8 构建记录（v1.0.4，2026-12-08 19:41–20:07）
+
+- 源码提交：d8e7df66（v1.0.4 全量：VLC + 推荐 8 分区 + 首页搜索框
+  + 历史点按续播 + 搜索页重做）→ d2968781（构建修复 1：import
+  VLCKit 改 MobileVLCKit）→ 47302f5b（构建修复 2：
+  HistoryPlayTarget 加 Hashable、DetailView 显式 init、VLCPlayer
+  修 VLCTime/时间/遮蔽变量）→ 20c7ee39（构建修复 3：HistoryView
+  改 NavigationPath 编程式导航）→ 10956798（构建修复 4：
+  DetailView 新属性去掉声明处默认值）→ c87d9a16（空推，无改动，
+  作废）→ 65f04fef（构建修复 5：VLC 验包改查
+  Frameworks/MobileVLCKit.framework）。
+- Actions run 48055878279（commit 65f04fef），8 步全绿一次成功
+  （XcodeGen、pod install 装 MobileVLCKit 3.7.5、加密自测、
+  archive、verify、打包、上传）。
+- 中间失败的五次构建（只修构建错误，未扩范围）：
+  1. run 48052171302（d8e7df66）：`VLCPlayer.swift:3:8: error:
+     unable to resolve module dependency: 'VLCKit'`——CocoaPods
+     的模块名是框架名 MobileVLCKit，不是 VLCKit（VLCKit 是 SPM
+     4.0 的模块名）。修法：import 改 MobileVLCKit。
+  2. run 48052871003（d2968781）：7 个错——① HistoryView
+     `navigationDestination(item:)` 要求 HistoryPlayTarget
+     遵从 Hashable（只写了 Identifiable）；② DetailView 跨文件
+     调新参数报 extra arguments（memberwise 跨文件调新参数不可靠，
+     改显式 init）；③ `VLCTime(timeWithInt:)` 标签错，应用
+     `VLCTime(int:)`；④ `mediaPlayer.drawable !== view`——
+     drawable 在 Swift 里是 Any，没法 !==，改直接赋值；⑤⑥
+     `mediaPlayer.time?.intValue` / `media.length?.intValue`——
+     time / length 是非可选 VLCTime，去掉 ?；⑦ handleStateChange
+     里 `if let seek = pendingSeek` 的局部常量 seek 遮住了同名方法
+     seek(to:)，报 cannot call Double——改名 pending。
+  3. run 48053690784（47302f5b）：`navigationDestination(item:)`
+     只在 iOS 17.0+ 可用，本 App 最低 16.2。修法：HistoryView 改
+     NavigationPath 编程式导航（path.append +
+     navigationDestination(for:)）。
+  4. run 48054498000（20c7ee39）：DetailView 显式 init 里给带
+     默认值的 let 赋值，报 may only be initialized once。修法：
+     四个新属性去掉声明处默认值，由 init 赋值。
+  5. run 48055134252（10956798）：archive 成功，但 verify 步
+     `libvlc symbols missing from binary`——libvlc 不在主二进制里，
+     VLC 是独立动态库（Frameworks/MobileVLCKit.framework，约
+     104MB），主二进制里只有对它的引用。修法：验包改查主二进制
+     含 VLCMediaPlayer + 框架文件存在 + 框架二进制含
+     VLCMediaPlayer；另 strings 配 grep -q 时 grep 先退出会让
+     strings 报 failed to flush output（SIGPIPE），只是噪音，
+     加 2>/dev/null 盖掉。
+- 交付物 v1.0.4（build 5）：IPA 42,731,413 B，SHA256
+  `bf5a9619adaf67fa64b66def49478fbe1b7a640f372825ab07b9ba0143bc105e`，
+  包名 com.kun5201.animerep，显示名 limi，1.0.4 build 5，
+  iOS 16.2+，arm64，未签名；MobileVLCKit.framework 已嵌进包里。
+- 独立验包（2026-12-08 20:07，下载 CI artifact 核对）：
+  Info.plist 的 bundle、显示名 limi、版本、build、最低 iOS 全对；
+  bundle 内含 carousel1–4.mp4、feedback-qq-group.jpg，无
+  player.html；bundle 内 AppIcon60x60@2x.png 解码（CgBI）后与白底
+  AN6 的 icon-120.png 像素完全一致、四角近白；二进制含兜底 host
+  `bkbfdm.cenmo.fun`、VLCMediaPlayer、login/register/smscode/
+  captcha/history/detail/search 接口字面量、AES/SecKey/RSA/
+  Authentication、“解密”字节，无 workers.dev/limi-auth/cloudflare/
+  WebPlayerView/player.html；CI 加密自测通过。
+- 交付卡点（未解决，待用户定）：IPA 42.7MB 超过 GitHub API 能进
+  仓库的上限——git blobs 接口与 contents 接口都报 422（v1.0.3
+  的 25.8MB 能进，42.7MB 进不了）；Release 附件上传也从这台机器
+  发不出去（uploads.github.com 直接回 400，带不带 token 都一样，
+  疑似出站只放行 api.github.com）；Muse 内置文件存储上传要用户
+  在审批卡上点一下，卡已超时未批。所以 dist/animerep.ipa 的 raw
+  直链目前还是 v1.0.3 的旧包，Release v1.0.4
+  （https://github.com/kun-5201/animerep-ios/releases/tag/v1.0.4）
+  已建、说明里写明了下载待补 + SHA256；IPA 文件在本地
+  dist/animerep.ipa，SHA256 已验。待办：用户在文件托管审批卡上
+  点批准后重传拿链接补进 Release，或者从有 git 权限的机器直接
+  git push dist/animerep.ipa（API 路线已穷尽）。
