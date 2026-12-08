@@ -1135,3 +1135,105 @@
 - 交付卡点（与 v1.0.4–v1.0.6 同）：IPA 42.7MB 超过 GitHub API 能进仓库的
   上限（422），Release 附件也发不出去；IPA 在本地
   dist/animerep.ipa，SHA256 已验，等主助手发下载链接。
+
+## 18. v1.0.8 改版（2026-12-09，用户 06:32 截图 + 06:33“旁边为什么有集数”→ 定按动漫共和国一比一复刻）
+
+- 用户真机报（v1.0.7）：全屏视频仍只有 2090×1206（横屏视角），
+  左 60px、右 472px 不对称；画面右侧漏出详情页的剧集方块——5 列
+  数字网格（26、27、28…31…35，DetailView 的 LazyVGrid）。根因：
+  v1.0.6/v1.0.7 的软件旋转全屏并没有真正盖满屏幕，详情页内容从
+  旁边漏出来；用户要点开选集时，集数应该像原版那样盖在视频上面，
+  而不是占一块地方把视频挤小。
+
+### 18.1 全屏改真转方向（原版做法，不再软件旋转）
+
+- 原版（Flutter）：全屏是状态位 isFullScreenProvider +
+  setIsFullScreen，同一个播放器实例；进全屏调
+  setPreferredOrientations 限定横屏、出全屏恢复，并监听
+  onOrientationChanged。
+- iOS 等价做法：新 OrientationLock.swift——AppDelegate 的
+  supportedInterfaceOrientationsFor 按全屏状态返回 portrait /
+  landscape，再用 UIDevice.setValue(forKey: "orientation") 强制转
+  方向。方向锁定（控制中心）只锁设备驱动的界面旋转，不锁程序设置
+  的方向与物理方向上报，所以锁定开着也能进全屏。
+- 全屏中监听 orientationDidChangeNotification，跟随设备物理方向
+  翻转（landscapeLeft ↔ landscapeRight）；物理方向是竖屏/平放/
+  未知时不动（原版全屏也只锁横屏）。
+- 平时 mask 是 portrait：App 除全屏播放外一律竖屏，和原版一致。
+- 删掉的东西：PlayerView 的软件旋转 ±90°（rotationEffect +
+  .position 换算）、fullscreenRotationDegrees()、fullscreenSize /
+  fullscreenCenter 参数与 DetailView 里按 UIScreen 算帧的整段代码。
+  真转方向后，全屏时界面本身就是横屏，GeometryReader 的
+  screen.size 就是横屏真窗口尺寸，播放器直接盖满；同一个
+  PlayerSession / 同一个 VLCPlayer / 同一个 drawable 容器，进出
+  全屏不重建、不重新解析、不丢进度（v1.0.5 起的底线）。
+- 控制层全部盖在视频上面：顶栏、底部进度条/按钮行、锁屏按钮、
+  常驻返回键（44×44）都按 GeometryReader 的 safeAreaInsets 留边
+  （横屏灵动岛一侧、Home Indicator 一侧），不占布局地方、不挤视频。
+- MineView 下载播放的全屏 cover 同样走 OrientationLock（进页切
+  横屏、出页回竖屏）；左边缘右滑在全屏时触发导航返回的话，
+  DetailView.onDisappear 把方向锁复位回竖屏。
+- 已知限制：真转方向（含锁定开着进全屏、物理翻转）只做了静态核对
+  + CI 编译，待真机验（见 18.4）。
+
+### 18.2 选集按原版 FullScreenPartSelector 一比一
+
+- 原版（反编译核对）：宽 = 屏幕宽 / 2 的 Container，盖在视频上面；
+  集数超 50（0x32）用 style2（VerticalTabs：左侧分段 tab 如
+  1-50、51-100，右侧集列表），50 集以内用 style1；当前集用
+  active_color 高亮；点集切集（setPlayingSource +
+  loadVideoToPlay）；带 GestureDetector 点外面关掉。
+- 实现（PlayerView.fullscreenPartSelector）：平时不出现；点“选集”
+  才出现，盖在视频右侧、宽 = 屏宽一半；超 50 集左侧分段 tab +
+  右侧 4 列集网格，50 集以内直接 5 列集网格；当前集红色文字 + 红框
+  （accent #EA3E3C）；点集调 session.loadPart 切集不断播，面板随即
+  关掉；点面板外面（左侧透明区）关掉；打开时定位到当前集所在分段
+  并滚到当前集；关掉后面板消失、视频仍是铺满。
+- 旧的 208 宽右侧选集列表已删。
+
+### 18.3 保住 v1.0.7 已修的（不许回退）
+
+- 图片缓存（ImageCache.swift：NSCache 120MB/300 张 + URLCache
+  磁盘 500MB + 按显示尺寸降采样）、进度更新收小作用域
+  （PlaybackProgress：只有进度条/时间文字订阅）、比例四档
+  （自动/铺满/适应/拉伸，自动在横屏时按铺满算）。
+- 内嵌播放器、首页轮播、历史、登录、搜索等其他功能一律没动。
+
+### 18.4 待真机验证（均未验证，只做了静态核对 + CI）
+
+- 点全屏真能转横屏（方向锁定开着也行）、视频贴满四边左右零黑边、
+  画面居中、详情页剧集方块不再从旁边漏出来；点返回回内嵌不断播。
+- 全屏中把手机翻个面，画面跟不跟物理方向翻转；锁定开着翻转。
+- 选集面板：点“选集”才出现、盖视频右侧、宽是屏宽一半；超 50 集
+  （如仙逆 170 集）左侧 1-50/51-100…分段 tab 能切，当前集红、点集
+  切集不断播、点外面关掉、关掉后视频仍铺满；50 集以内直接列表。
+- 比例每档、倍速、清晰度、弹幕开关、锁屏、投屏、切集双向同步、
+  历史续播、162 集 1080P 起播与自动降级、登录与历史同步。
+- MineView 下载播放进页横屏、出页回竖屏、关掉即停播。
+
+### 18.5 构建记录（v1.0.8，2026-12-09）
+
+- Actions run 48179721067（commit 24ca6cb9），9 步全绿一次成功
+  （XcodeGen、pod install 装 MobileVLCKit 3.7.5、加密自测、archive、
+  verify、打包、上传），无构建失败。
+- 交付物 v1.0.8（build 9）：IPA 42,733,224 B，SHA256
+  `0a81928bc4530ad7ad8f40c111002c02331949955d7dec96d8e424c7b4136986`，
+  包名 com.kun5201.animerep，显示名 limi，1.0.8 build 9，
+  iOS 16.2+，arm64，未签名；MobileVLCKit.framework 已嵌进包里。
+- 独立验包（下载 CI artifact 核对）：Info.plist 的 bundle、显示名 limi、
+  版本、build、最低 iOS 全对；bundle 内含 carousel1–4.mp4、
+  feedback-qq-group.jpg，无 player.html；AppIcon60x60@2x.png 解码
+  （CgBI）后与白底 AN6 的 icon-120.png 平均差 0.58、四角纯白；
+  二进制含兜底 host `bkbfdm.cenmo.fun`、VLCMediaPlayer、PlayerSession、
+  PlaybackProgress、ImageCache、CachedImage、isPlayerFullscreen、
+  OrientationLock、partSegment、比例“铺满/适应/拉伸/自动”、清晰度、
+  login/register/smscode/captcha/history/detail/search 接口字面量、
+  AES/SecKey/RSA/Authentication、“解密”字节，无 workers.dev/
+  limi-auth/cloudflare/WebPlayerView/player.html；软件旋转的
+  fullscreenRotationDegrees / fullscreenSize / fullscreenCenter /
+  rotationDegrees 字面量已不在二进制里（删干净的证据；“选集/倍速/
+  弹幕”是 ≤15 字节字面量会被内联，字节搜不到≠代码缺失，面板代码
+  由 partSegment 存储属性 + 代码复核证实）；CI 加密自测通过。
+- 交付卡点（与 v1.0.4–v1.0.7 同）：IPA 42.7MB 超过 GitHub API 能进仓库的
+  上限（422），Release 附件也发不出去；IPA 在本地
+  dist/animerep.ipa，SHA256 已验，等主助手发下载链接。
