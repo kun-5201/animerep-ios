@@ -133,7 +133,11 @@
   RSA 解密 / AES 解密 / 文本解码），真机报错直接定位到哪一步，UI 显示步骤名；
   ③CI 加 Swift 加密自测硬门槛：macOS 机上用同一份 Crypto.swift + AnimerepSecrets.swift 解一段
   Python 客户端录好的真实加密搜索响应（`ios/CryptoTest/`，fixture + 预期 JSON），
-  另做加解密往返与 PKCS#8 剥壳检查，不过构建失败、不发包。
+  另做 apiEncrypt 输出结构校验与 PKCS#8 剥壳检查，不过构建失败、不发包。
+- 自测教训（2026-12-08）：最初的往返检查（apiEncrypt → apiDecrypt）是错的——Python 证实
+  send_key 与 receive_key 是两对不同的 RSA-2048 密钥（模数不同），前者只加密请求、后者只解密响应，
+  往返在协议上就不成立；往返失败时报的正是「响应解密失败（文本解码）」。已改成只校验
+  apiEncrypt 输出结构；真正证明解密修好的，是真实响应 fixture 解密通过。
 - 待真机验证：自测在 macOS 上通过后，真机搜索是否还报错（若还报错，新的步骤名会直接指出哪一步）。
 
 ## 10. v1.0.0 未做

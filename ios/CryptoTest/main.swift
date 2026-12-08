@@ -3,7 +3,8 @@ import Foundation
 // 加密自测（CI 硬门槛，不过不发包）：
 // 1. 用 Crypto.swift + AnimerepSecrets.swift 解一段 Python 客户端录好的真实加密搜索响应，
 //    结果必须和预期 JSON 完全一致；
-// 2. apiEncrypt / apiDecrypt 自身往返一致。
+// 2. apiEncrypt 输出结构校验（两段 base64、RSA 段 256 字节、AES 段为 16 的倍数）。
+//    不做加解密往返：send_key 与 receive_key 是两对不同的密钥，往返在协议上不成立。
 // 用法：cryptotest <fixture> <expected>
 guard CommandLine.arguments.count == 3 else {
     print("FAIL: usage: cryptotest <fixture> <expected>")
@@ -38,33 +39,25 @@ do {
 }
 
 let sample = "{\"hello\":\"world\",\"n\":42}"
-// 逐项诊断 encrypt 链：哪一步返回 nil / 抛错就打印出来，不猜。
-let sampleData = Data(sample.utf8)
-let aesOK = AnimerepCrypto.aesCBCEncrypt(key: Data("0123456789abcdef".utf8), iv: Data("fedcba9876543210".utf8), plaintext: sampleData) != nil
-print("diag: aesCBCEncrypt " + (aesOK ? "OK" : "nil"))
-let pub = AnimerepCrypto.rsaPublicKey()
-print("diag: rsaPublicKey " + (pub == nil ? "nil" : "OK"))
-if let pub {
-    let rsaOK = AnimerepCrypto.rsaEncryptPKCS1(Data("0123456789abcdef".utf8), with: pub) != nil
-    print("diag: rsaEncryptPKCS1 " + (rsaOK ? "OK" : "nil"))
-}
+// apiEncrypt 输出结构校验。注意：send_key 与 receive_key 是两对不同的 RSA 密钥
+// （前者只加密请求、后者只解密响应；Python 已证实两者模数不同），所以
+// apiEncrypt -> apiDecrypt 自身往返在协议上就不成立，不能这样测——
+// 往返失败（响应解密失败/文本解码）是测试设计错了，不是 App 的 bug。
+// 这里只校验结构：两段 base64、RSA 段 256 字节、AES 段为 16 的倍数且非空。
 guard let enc = AnimerepCrypto.apiEncrypt(sample) else {
     print("FAIL: apiEncrypt returned nil")
     exit(1)
 }
-do {
-    let dec = try AnimerepCrypto.apiDecrypt(enc)
-    guard dec == sample else {
-        print("FAIL: round-trip decrypted but differs")
-        print("expected: \(sample)")
-        print("got: \(dec)")
-        exit(1)
-    }
-} catch {
-    print("FAIL: apiDecrypt of round-trip threw: \(error.localizedDescription)")
+let encParts = enc.split(separator: ".")
+guard encParts.count == 2,
+    let rsaPart = Data(base64Encoded: String(encParts[0])),
+    let aesPart = Data(base64Encoded: String(encParts[1])),
+    rsaPart.count == 256, aesPart.count % 16 == 0, aesPart.count > 0
+else {
+    print("FAIL: apiEncrypt output malformed: \(enc.prefix(80))")
     exit(1)
 }
-print("PASS: apiEncrypt/apiDecrypt round-trip")
+print("PASS: apiEncrypt output well-formed (rsa 256 bytes, aes \(aesPart.count) bytes)")
 
 // PKCS#8 剥壳：内层 PKCS#1 DER 必须能剥出来且以 SEQUENCE 开头
 let pkcs8 = Data(base64Encoded: AnimerepSecrets.receiveKeyPKCS8Base64)!
