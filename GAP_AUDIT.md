@@ -475,10 +475,17 @@
   与双份降级逻辑（两个 onChange 同时挂 player.errorMessage），已在出包前
   收敛：删 NativePlayerView.swift，只留 NativePlayer.swift 一套引擎；
   降级只留 handlePlaybackError 一条路径（见 13.1）。
-- 图标 + App 名改 limi（用户 2026-12-08 13:58 定稿：1024×1024，深色底、
-  细体小写白色 limi、两 i 的点粉色，无“动漫”二字、无动漫人物，原样做
-  AppIcon；CFBundleDisplayName 改 limi，bundle id 不变）不在本节代码里，
-  由收尾 agent 单独做，同样进 v1.0.3 一起出包。
+- 图标 + App 名改 limi（用户 2026-12-08 14:15 在图标聊天最后定稿：
+  **白底那张**——彩色图案 + 底下 limi 文字，金色手写签名和黑底边都已
+  清掉；之前 13:58 那张深底细体 limi 图已废弃，不用）。白底图标已切全套
+  13 张 PNG 进 AppIcon.appiconset（20/29/40/58/60/76/80/87/120/152/
+  167/180/1024，RGB 无 alpha，四角像素均为白 255,255,255，
+  Contents.json 结构不动）；project.yml 的 CFBundleDisplayName 由
+  “动漫共和国”改成 limi；“我的”页关于行同样改 limi；接口来源说明
+  （“使用动漫共和国官方接口”）与分享文案里的“动漫共和国”不动（那是指
+  原版服务来源，不是 App 名）。注意：14:09 左右曾推过一次带深底图标的
+  构建（commit 742a134，构建还因 vcodec 编译错误失败），白底图标是之后
+  单独推的，以这次白底构建为准。
 
 ### 13.1 播放器改回原生 + 162 集“视频加载失败 (code 4)”
 
