@@ -94,11 +94,17 @@ jobs:
             echo "::error::web player symbols still in binary"; exit 1;
           fi
           echo "--- VLC linked in (v1.0.4: episode playback via MobileVLCKit) ---"
-          if ! strings "$APP_PATH/Animerep" | grep -q "VLCMediaPlayer"; then
-            echo "::error::VLCMediaPlayer symbols missing from binary"; exit 1;
+          # 注意：libvlc 不在主二进制里，VLC 是独立动态库
+          #（Frameworks/MobileVLCKit.framework，约 104MB），主二进制里只
+          # 有对它的引用；所以两处分开查。strings 配 grep -q 时 grep 先退
+          # 出会让 strings 报 failed to flush output（SIGPIPE），只是噪音，
+          # 2>/dev/null 盖掉。
+          if ! strings "$APP_PATH/Animerep" 2>/dev/null | grep -q "VLCMediaPlayer"; then
+            echo "::error::VLCMediaPlayer symbols missing from app binary"; exit 1;
           fi
-          if ! strings "$APP_PATH/Animerep" | grep -q "libvlc"; then
-            echo "::error::libvlc symbols missing from binary"; exit 1;
+          test -f "$APP_PATH/Frameworks/MobileVLCKit.framework/MobileVLCKit" || { echo "::error::MobileVLCKit.framework missing from bundle"; exit 1; }
+          if ! strings "$APP_PATH/Frameworks/MobileVLCKit.framework/MobileVLCKit" 2>/dev/null | grep -q "VLCMediaPlayer"; then
+            echo "::error::VLCMediaPlayer symbols missing from MobileVLCKit framework"; exit 1;
           fi
 
       - name: Package the IPA
