@@ -89,24 +89,63 @@ final class PlayerLayerView: UIView {
     }
 }
 
-/// 全屏视频播放器：原生 AVPlayerViewController，带声音、可画中画。
-struct FullscreenVideoPlayer: UIViewControllerRepresentable {
+/// 轮播视频点按后进的正常播放器：原生 AVPlayerViewController（带声音、原生控制、
+/// 画中画），导航栏有关闭按钮，点按返回首页（v1.0.3：之前是全屏播、没法返回，只能杀 App）。
+struct CarouselPlayView: View {
     let url: URL
     let startTime: Double
 
+    @Environment(\.dismiss) private var dismiss
+    @State private var player: AVPlayer
+
+    init(url: URL, startTime: Double) {
+        self.url = url
+        self.startTime = startTime
+        self._player = State(initialValue: AVPlayer(url: url))
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                CarouselAVPlayerView(player: player)
+                    .ignoresSafeArea()
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .onAppear {
+                if startTime > 0 {
+                    player.seek(to: CMTime(seconds: startTime, preferredTimescale: 600))
+                }
+                player.play()
+            }
+            .onDisappear {
+                player.pause()
+            }
+        }
+    }
+}
+
+/// 轮播播放器用的 AVPlayerViewController 包装（系统原生控制条、画中画）。
+private struct CarouselAVPlayerView: UIViewControllerRepresentable {
+    let player: AVPlayer
+
     func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let player = AVPlayer(url: url)
-        player.isMuted = false
         let controller = AVPlayerViewController()
         controller.player = player
         controller.showsPlaybackControls = true
         controller.allowsPictureInPicturePlayback = true
-        if startTime > 0 {
-            player.seek(to: CMTime(seconds: startTime, preferredTimescale: 600))
-        }
-        player.play()
+        controller.entersFullScreenWhenPlaybackBegins = false
         return controller
     }
 
-    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {}
+    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
+        if uiViewController.player !== player {
+            uiViewController.player = player
+        }
+    }
 }

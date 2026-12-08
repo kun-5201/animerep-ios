@@ -15,7 +15,8 @@ animerep.com 的非官方第三方 iOS 客户端（SwiftUI 原生 App，未签�
 
 ## 版本
 
-v1.0.1。App 内不写构建日期、构建号与 commit。
+v1.0.3。App 内不写构建日期、构建号与 commit。App 名 limi（显示名，bundle id 不变）。
+- v1.0.3：原生 AVPlayer 播放器（WKWebView 播放路径已删）；仙逆 162 集默认优先 H.264、播不了自动降清晰度（4K 是 HEVC hev1，AVFoundation 拒收，见 GAP_AUDIT.md §13）；首页默认“推荐”频道、推荐·日漫/推荐·国漫分区、“查看更多”常驻在右、上滑常驻 limi 顶栏；轮播视频点按进正常播放器、能返回；App 图标与显示名改 limi。
 - v1.0.1：注册表不可达时用内置兜底 host（`http://bkbfdm.cenmo.fun`），不再弹“无法获取服务器地址”；注册表尝试改并发、总预算约 8 秒。见 GAP_AUDIT.md §7。
 
 ## 接口

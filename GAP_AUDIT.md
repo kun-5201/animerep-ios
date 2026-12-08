@@ -426,3 +426,172 @@
 - 待真机验证：点反馈在装了 QQ 的真机上是否直接跳到申请入群页；
   CoreImage 在真机上能否解出这张 JPG 里的二维码（本地用 zxing 解出，
   但 App 内走的是 CIDetector，两者解码器不同）；没装 QQ 时兜底页是否正常弹出。
+
+## 12. v1.0.2 构建记录（2026-12-08 13:00–13:05，设计稿用户已批“就是那样设计”）
+
+- 源码提交：`da1e2ee3794cb7b739b573f7d18aff5429e2abe0`（push_all，59 blobs）。
+- Actions run：`47990884230`，8 步全绿（XcodeGen → Crypto 自测 → Archive →
+  Verify bundle → Package IPA → Upload artifact），macos-26-intel，一次成功，
+  无编译错误。
+- IPA：25,088,610 字节，SHA256
+  `3cd28edbffc60130c0e3ca5b88d542fc11938c20a80da463ed3add75f3fbe2a9`。
+- dist 提交：`69f2362a7a7b87b13871a10992274c63f1482862`（[skip ci]）。
+- Release：https://github.com/kun-5201/animerep-ios/releases/tag/v1.0.2
+  （id 473260279；附件走 raw 链接，不上传）。
+- 下载链接（raw，已重下核对大小与 sha256 一致）：
+  https://raw.githubusercontent.com/kun-5201/animerep-ios/main/dist/animerep.ipa
+- 独立验包（2026-12-08 13:03，CI 产物解包复核）：
+  - Info.plist：bundle `com.kun5201.animerep`、版本 1.0.2、build 3、最低
+    iOS 16.2、名称动漫共和国、arm64、未签名、`ITSAppUsesNonExemptEncryption=false`、
+    后台音频、LSApplicationQueriesSchemes mqqapi/mqq/qq。
+  - bundle 内含 player.html、carousel1–4.mp4、feedback-qq-group.jpg；
+    4 个视频与反馈二维码图 md5 与源码一致（未压缩、未改动）。
+  - 二进制含兜底 host `bkbfdm.cenmo.fun`、login/register/smscode/captcha
+    接口字面量、解密步骤名错误文案（响应解密失败 + 载荷格式/私钥加载/
+    RSA 解密/AES 解密/文本解码，v1.0.1 修复在包内）；CI Crypto 自测
+    （真实响应解密）通过是解密修好的直接证据。
+  - 二进制无 workers.dev / limi-auth / cloudflare 字面量；登录走动漫共和国
+    接口，未接入自建后端。
+  - 加群链接 `qm.qq.com/q/p2JzZr6DpS` 不在二进制字面量里——它是运行时从
+    bundle 里的二维码图实时解出的，不是硬编码，属正常。
+- 设计板脚注已同步：登录一条改成“直接接入动漫共和国的登录/注册/观看历史
+  接口，不自己做”（§11.6 自建后端已废止，用户 2026-12-08 12:14 定）。
+- 注册验证码：正确答案仍可能被服务端拒绝（429101），用户 2026-12-08
+  12:53 定先不处理，本次构建未动验证码逻辑（只保留 v1.0.2 已有的放大/
+  trim/失败换图体验优化）。
+- 待真机验证（均未验证，只做了 CI + 静态核对）：蜂窝网进首页、真机搜索、
+  注册三步、登录（用户已在原版注册成功，可用新账号在 App 内登录试）、
+  服务端历史同步/删除/清空、首页布局不再重叠、画质切换、网页播放器、
+  横屏旋转/全屏/投屏/弹幕滚动/后台音频、详情页各按钮、4 视频轮播、
+  limi 标题、全部视频筛选、频道 chips 可读性与粉色玻璃、反馈点按直接跳
+  QQ 申请入群。
+
+## 13. v1.0.3 改版（2026-12-08，用户真机报 5 项 + “查看更多常驻在右”补充；一次编译、只发一个 IPA）
+
+- 版本 1.0.3 build 4（project.yml）。改动分三路并行落盘后合并：原生播放器
+  （NativePlayer.swift + PlayerView.swift 重写）、首页推荐/常驻顶栏/轮播
+  （HomeView.swift + CarouselPlayer.swift）、162 集诊断（ep162-diagnosis.md）。
+  中途出现过重复定义（NativePlayerView.swift 与 NativePlayer.swift 撞名）
+  与双份降级逻辑（两个 onChange 同时挂 player.errorMessage），已在出包前
+  收敛：删 NativePlayerView.swift，只留 NativePlayer.swift 一套引擎；
+  降级只留 handlePlaybackError 一条路径（见 13.1）。
+- 图标 + App 名改 limi（用户 2026-12-08 13:58 定稿：1024×1024，深色底、
+  细体小写白色 limi、两 i 的点粉色，无“动漫”二字、无动漫人物，原样做
+  AppIcon；CFBundleDisplayName 改 limi，bundle id 不变）不在本节代码里，
+  由收尾 agent 单独做，同样进 v1.0.3 一起出包。
+
+### 13.1 播放器改回原生 + 162 集“视频加载失败 (code 4)”
+
+- 改回原生 AVPlayer：新建 NativePlayer.swift（AVPlayer + AVPlayerLayer，
+  后台音频 .playback 分类、画中画、AirPlay 路由选择器、倍速保持、比例
+  AVLayerVideoGravity、直链 URL 归一化——yximgs 直链 path 里可能含 [ ]，
+  URL(string:) 建不出来，用 URLComponents 百分号编码，CDN 认编码后形式，
+  已实测 206）；PlayerView.swift 重写：竖屏自定义迷你控制层（播放/暂停 +
+  时间 + 进度条 + 画中画 + 投屏；画质菜单与分集栏仍在下面 episodeBar 里），
+  横屏自定义控制条（顶部返回 + 标题 + 投屏 + 分享 + 更多；底部暂停/下一集/
+  时间/弹幕开关/比例/倍速/清晰度/选集；右侧锁屏；3.5 秒无操作自动隐藏；
+  选集右侧列表、清晰度/倍速/比例居中面板；弹幕 DanmuEngine 6 轨道、
+  约 110 px/秒、同时最多 14 条，窗口 600 秒分段拉取）。
+  **注意**：竖屏用的是自定义 SwiftUI 迷你控制层，不是 AVPlayerViewController
+  ——功能与 v1.0.2 竖屏原生 `<video>` controls 相同（播放/暂停、进度、时间、
+  画中画、投屏），但不是系统播放器界面；如用户要字面意义的原生控制，
+  再换 AVPlayerViewController。
+- 删掉网页播放路径：WebPlayerView.swift 与 player.html 已删（仓库里用
+  `gh_animerep.py push` 的删除形式同步删）；project.yml 不再声明
+  player.html 资源；CI verify 步改成断言 bundle 里没有 player.html 且
+  二进制无 WebPlayerView/player.html 字面量；轮播视频与反馈二维码仍在 bundle。
+- 解析链路不变（PlayResolver）；画质只显示真实解析出的清晰度，点选切换
+  保留进度；分集切换、30 秒 + 退出时上报观看历史、离线本地文件优先播、
+  下载/收藏/分享/更多不变。
+- **162 集诊断结论（详见 ios/ep162-diagnosis.md，逐字节核查）**：
+  - 4K 不能播，1080P 能播（文件本身没问题）；只有一条播放线路 play=cn，
+    无第二线路可换。
+  - 根本原因不是 moov 缺失——**moov 完整、合法、就在文件末尾**（1080P moov
+    1,217,669 B 在偏移 626,304,783；4K moov 1,222,342 B 在偏移
+    1,462,508,907；都顶到 EOF；ffprobe 能读全部流信息）。之前“末 1MB 无
+    moov、ffprobe 认不出”是探针窗口取错了（moov 在窗口开始前 222,342 字节
+    处就开始了），已推翻。faststart 确实没开，但只要服务端支持 Range 就不
+    致命（Range 能力由 /tmp 切片精确尺寸证明）。
+  - 真正原因是 **4K 的 HEVC 样本入口 tag 是 `hev1` 不是 `hvc1`**：
+    ffprobe 实测 4K 流 `codec_tag_string=hev1`（HEVC Main、8-bit、yuv420p、
+    level 5.0、BT.709 SDR、3840×1632、25fps、AAC-LC、1474.2 秒，码流本身
+    正常）；苹果 AVFoundation 全栈（Safari / WKWebView `<video>` / AVPlayer /
+    QuickTime）只认 `hvc1`，见 `hev1` 直接拒收视频轨，`<video>` 就报
+    MediaError code 4（MEDIA_ERR_SRC_NOT_SUPPORTED）。1080P 是 H.264
+    High@L4.0（avc1）+ AAC-LC，全平台通播。
+  - **原生 AVPlayer 也救不了 4K**（同一 AVFoundation，同样拒 hev1），只能救
+    1080P。4K 在客户端无解（重 mux 要下完整 1.46GB，不现实；源站重出 hvc1
+    才能解决）。**不要在更新说明里写“4K 已修复”。**
+  - App 端修法（已进 v1.0.3）：①默认清晰度优先 H.264——PlayerView 的
+    bestQuality：上次手动选的同名（没失败过才用）> vcodec 是 AVC >
+    非 4K 且非 HEVC > 非 HEVC > 解析顺序第一条；PlayResolver 已把 jx
+    playAddr 的 vcodec 字段透传进 ResolvedURL（isAVC/isHEVC 判断，
+    Models.swift）。②出错自动降清晰度——player.errorMessage 变化时
+    handlePlaybackError：当前清晰度记失败、清掉该偏好名，自动试下一条
+    未失败的（toast“当前清晰度无法播放，已切换到…”，保留进度），都失败
+    才留报错页（报错页仍保留手动“换 X 试试”按钮）。竖屏同样走这条自动降级。
+  - **未验证（本次会话 POST 全被出口代理禁了，见下）**：162 集解析顺序
+    （4K 是否仍在第一位）、vcodec 字段的实际取值、01/161/163 集是否同样
+    有 4K hev1（162 是否孤例）、新鲜直链的响应头与 Range 实测。以上均需
+    一次能 POST 的会话或真机验证。
+- 限制：2026-12-08 14:00 前后，本会话（含诊断子代理）的出口代理执行
+  sentinel-policy，**所有 POST 被拒绝**（POST 到 postman-echo/httpbin 均
+  403 policy_denied；POST 到业务 host 瞬断；GET 全部正常）。`/app/video/play`
+  是 POST，所以没能用 client.py 重新解析 162/01/161/163 集、没拿到新直链、
+  没重做 curl -I / Range 响应头探针、没做对比集解析。诊断结论基于当天
+  13:37–13:54 前序探针留在 /tmp 的 5 个 Range 切片（头 200KB×2、尾 1MB、
+  完整 moov×2）的离线逐字节分析 + v1.0.2 二进制 strings 核查 + 源码核查。
+  注册表 GET 正常，解出业务 host 仍是 `http://bkbfdm.cenmo.fun`。
+
+### 13.2 首页 4 个视频点按进正常播放器播，能返回
+
+- CarouselPlayer.swift：删 FullscreenVideoPlayer（直接全屏播、没法返回，
+  只能杀 App）；新增 CarouselPlayView：NavigationStack + AVPlayerViewController
+  原生控制条（带声音、画中画）+ 导航栏“关闭”按钮，点按返回首页。
+  HomeView 的 fullScreenCover 改成弹 CarouselPlayView。轮播本身不变：
+  静音自动播、循环、切页只播当前页、不加假标题。
+
+### 13.3 加“推荐”频道，默认就是推荐页
+
+- HomeView：频道 chips 首位加“推荐”（默认选中）；推荐页 = 轮播在上，
+  下面 推荐·日漫 / 推荐·国漫 两个分区（标题行 + 横向滑动卡片行，每区 10 张）。
+- 分区数据走真实接口：没有专用推荐接口，用 `/app/video/list` 按频道 +
+  weight 权重拼——日漫（channel 20）取前 10、国漫（channel 21）取前 10；
+  频道 id 按接口返回的频道名找（“日漫”/“国漫”），找不到时用已知 id 20/21
+  兜底（见 §2 实测：channel=21 回 1103 条）。weight 是首页列表的默认排序。
+  不编假数据。点其他频道后切回原两列网格 + 分页加载（逻辑不变）。
+
+### 13.4 每个推荐分区加“查看更多”，常驻在右
+
+- 每个分区标题行右侧固定显示“查看更多 ›”（accent 红，一直可见、不隐藏），
+  点按进全部视频筛选页（AllVideosView），带该分区的频道筛选（channel =
+  该分区频道；排序保持该页默认“最新”addtime，不改）。“全部视频”入口不变
+  （带当前选中的频道，未选即全部频道）。
+
+### 13.5 上滑后顶部常驻顶栏显示品牌 limi
+
+- HomeView：ScrollView 顶部加滚动位置探针（PreferenceKey 读内容顶部 minY），
+  大标题滚出屏幕（minY < -90）后顶部出现常驻顶栏：纸面底 + “limi” serif
+  粗体 20pt 左对齐 + 底部分隔线 + 轻阴影，带滑入/淡出动画；只改首页顶栏行为，
+  App 图标名与 bundle 显示名不动（显示名改 limi 是 13.58 的另一项，由收尾
+  agent 做，不在这里）。
+
+### 13.6 保留项
+
+- v1.0.1 修复全保留：兜底 host、注册三步、解密三路兜底、CI 加密自测硬门槛。
+- v1.0.2 其余项全保留：首页卡片布局、详情页改版、无 VIP 横幅、不抄状态栏、
+  首页改版、4 视频轮播、limi 标题、lizikun 设计语言、全部按钮液态玻璃、
+  全部视频筛选页、频道 chips（未选中白 70%、选中粉色液态玻璃）、反馈跳 QQ 群
+  “kun 软件反馈”（724899514）、登录直接用动漫共和国。
+- 注册图形验证码按用户要求先不处理：没碰 RegisterView 的验证码逻辑、没再跑
+  验证码探针、没追问用户；只保留已有的 UX 改动（全宽图、点图放大、失败换图）。
+
+### 13.7 待真机验证（均未验证，只做了静态核对 + CI）
+
+- 162 集：1080P 是否直接起播；4K 是否仍失败（预期失败，AVPlayer 拒 hev1）；
+  自动降级是否生效（4K 失败 → toast → 自动切 1080P 起播、不弹终局错）。
+- 轮播点按进播放器、返回首页；推荐分区内容与“查看更多”；常驻 limi 顶栏
+  （上滑出现、下滑回顶消失）；横屏控制（比例/倍速/清晰度/选集/锁屏/投屏/
+  分享/更多）、弹幕滚动、画中画、后台音频；登录、注册三步、服务端历史同步。
+- 构建记录（收尾 agent 填）：源码提交、Actions run、IPA 大小与 SHA256、
+  Release 链接、独立验包结果。

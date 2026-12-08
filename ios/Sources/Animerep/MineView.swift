@@ -107,7 +107,7 @@ struct MineView: View {
                     HStack {
                         Text("关于")
                         Spacer()
-                        Text("动漫共和国")
+                        Text("limi")
                             .foregroundColor(.secondary)
                     }
                     Text("首页、搜索、详情与播放使用动漫共和国官方接口；播放无需登录。")

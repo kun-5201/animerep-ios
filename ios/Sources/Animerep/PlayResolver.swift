@@ -163,7 +163,8 @@ enum PlayResolver {
                 type: type,
                 bitrate: item.bitrate,
                 width: item.width,
-                height: item.height
+                height: item.height,
+                vcodec: item.vcodec
             ))
         }
         return results

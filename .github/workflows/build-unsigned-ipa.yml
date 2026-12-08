@@ -73,12 +73,16 @@ jobs:
           lipo -archs "$APP_PATH/Animerep"
           echo "--- encryption export declaration must be false ---"
           test "$(/usr/libexec/PlistBuddy -c "Print ITSAppUsesNonExemptEncryption" "$APP_PATH/Info.plist")" = "false" || { echo "::error::ITSAppUsesNonExemptEncryption is not false"; exit 1; }
-          echo "--- bundled resources: player.html + carousel videos ---"
-          test -f "$APP_PATH/player.html" || { echo "::error::player.html missing from bundle"; exit 1; }
+          echo "--- bundled resources: carousel videos (web player removed in v1.0.3) ---"
+          test ! -f "$APP_PATH/player.html" || { echo "::error::player.html still in bundle"; exit 1; }
           for i in 1 2 3 4; do
             test -f "$APP_PATH/carousel$i.mp4" || { echo "::error::carousel$i.mp4 missing from bundle"; exit 1; }
           done
-          ls -l "$APP_PATH/player.html" "$APP_PATH"/carousel*.mp4
+          ls -l "$APP_PATH"/carousel*.mp4
+          echo "--- no web-player symbols in binary ---"
+          if strings "$APP_PATH/Animerep" | grep -q "WebPlayerView\|player.html"; then
+            echo "::error::web player symbols still in binary"; exit 1;
+          fi
 
       - name: Package the IPA
         run: |

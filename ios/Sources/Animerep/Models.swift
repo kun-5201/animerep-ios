@@ -113,6 +113,23 @@ struct ResolvedURL: Identifiable, Hashable {
     let bitrate: Int?
     let width: Int?
     let height: Int?
+    /// 解析服务返回的编码名（jx playAddr 的 vcodec 字段；可能为空，见 162 集诊断）。
+    let vcodec: String? = nil
+
+    /// 编码是 H.264/AVC（苹果全平台通播）。vcodec 为空时不判断，返回 false。
+    var isAVC: Bool {
+        guard let value = vcodec?.lowercased() else { return false }
+        return value.contains("avc") || value.contains("h264") || value.contains("h.264")
+            || value.contains("x264")
+    }
+
+    /// 编码是 HEVC/H.265。注意：HEVC 本身苹果能播，但源站 ffmpeg 默认写的是
+    /// hev1 样本入口（不是 hvc1），AVFoundation 直接拒收（162 集 4K 的教训）。
+    var isHEVC: Bool {
+        guard let value = vcodec?.lowercased() else { return false }
+        return value.contains("hevc") || value.contains("hev") || value.contains("h265")
+            || value.contains("h.265") || value.contains("x265")
+    }
 
     func hash(into hasher: inout Hasher) {
         hasher.combine(id)
