@@ -2,9 +2,10 @@ import SwiftUI
 
 /// 详情页：按用户发的原版详情页截图改版，设计语言按 lizikun 的 token 来
 /// （字号/圆角级数、唯一 accent 红 #EA3E3C、serif 大标题；深色页用同一套
-/// token 的深色映射）。页面结构按原版截图：大居中海报 + 中央播放按钮、
-/// 简介/评论 tab、标题 + 红色评分、元信息、反馈/下载/收藏/分享、
-/// 剧集数字方块、热门推荐、底部发送弹幕条。
+/// token 的深色映射）。页面结构按原版：顶部内嵌播放器（v1.0.5 起，
+/// 原来是海报 + 中央播放按钮、点播跳单独全屏页）、简介/评论 tab、
+/// 标题 + 红色评分、元信息、反馈/下载/收藏/分享、剧集数字方块、
+/// 热门推荐、底部发送弹幕条。
 /// 没有 VIP 横幅（用户 2026-12-08 10:15 定：详情页里不要这个窗口）。
 /// 状态栏用系统自带的，不画假的时间/信号/电池。
 struct DetailView: View {
@@ -32,10 +33,16 @@ struct DetailView: View {
         self.initialPlay = initialPlay
         self.resumeTime = resumeTime
         self.autoPlay = autoPlay
+        self._playerSession = StateObject(wrappedValue: PlayerSession(video: video))
     }
 
     @StateObject private var api = APIClient.shared
     @StateObject private var downloads = DownloadStore.shared
+    /// v1.0.5：内嵌播放器与全屏播放器共用的播放会话（同一个 VLCPlayer、
+    /// 同一份解析结果），全屏进出不重建、不重新解析、不丢进度。
+    @StateObject private var playerSession: PlayerSession
+    /// 全屏页是否打开（内嵌播放器右下角全屏按钮进，返回回内嵌）。
+    @State private var isPlayerFullscreen = false
 
     @State private var detail: VideoDetail?
     @State private var isLoading = true
@@ -50,7 +57,6 @@ struct DetailView: View {
     @State private var commentsLoaded = false
     @State private var showFullContent = false
     @State private var recommendations: [Video] = []
-    @State private var selectedPlay: PlaySelection?
     @State private var showFeedback = false
     @State private var showLogin = false
     @State private var showShare = false
@@ -93,7 +99,7 @@ struct DetailView: View {
             VStack(spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        posterSection
+                        inlinePlayerSection
                         tabRow
                         if selectedTab == 0 {
                             introSection
@@ -121,13 +127,24 @@ struct DetailView: View {
         .toolbarBackground(bg, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .task { await loadDetail() }
-        .fullScreenCover(item: $selectedPlay) { selection in
+        .onDisappear {
+            // 离开详情页停播（暂停 + 最后上报一次进度）；全屏页打开时
+            // 本页不触发 onDisappear，播放不断（回内嵌继续播）。
+            playerSession.stop()
+        }
+        .onChange(of: playerSession.currentPart) { part in
+            // 全屏选集面板里切集：会话的当前集回写到详情页的选中集，
+            // 剧集方块的高亮跟着走。
+            if !part.isEmpty {
+                selectedPart = part
+            }
+        }
+        .fullScreenCover(isPresented: $isPlayerFullscreen) {
             PlayerView(
-                video: video,
-                detail: detail,
-                group: selection.group,
-                part: selection.part,
-                startTime: selection.startTime
+                session: playerSession,
+                mode: .fullscreen,
+                isActive: true,
+                onClose: { exitFullscreen() }
             )
         }
         .sheet(isPresented: $showLogin) {
@@ -144,32 +161,41 @@ struct DetailView: View {
         }
     }
 
-    // MARK: - 海报 + 播放按钮
+    // MARK: - 顶部内嵌播放器（v1.0.5：按原版，详情页顶部直接内嵌播）
 
-    private var posterSection: some View {
-        HStack {
-            Spacer()
-            ZStack(alignment: .center) {
-                CoverImage(urlString: video.pic, aspect: 3.0 / 4.0)
-                    .frame(width: 220)
-                    .clipShape(RoundedRectangle(cornerRadius: AnimerepTokens.radius20))
-                    .shadow(color: .black.opacity(0.5), radius: 16, x: 0, y: 8)
-                Button {
-                    playSelected()
-                } label: {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 28, weight: .bold))
-                        .foregroundColor(.white)
-                        .frame(width: 64, height: 64)
-                        .glassAccentCircle()
-                        .shadow(color: accent.opacity(0.5), radius: 12, x: 0, y: 4)
-                }
-                .buttonStyle(.plain)
-                .disabled(currentGroup == nil)
-            }
-            Spacer()
+    /// 未播时是封面 + 中央播放键；点播就在详情页里内嵌播，不跳页。
+    /// 全屏按钮在迷你控制层右下角，点按进全屏横屏铺满，返回回内嵌。
+    private var inlinePlayerSection: some View {
+        PlayerView(
+            session: playerSession,
+            mode: .embedded,
+            isActive: !isPlayerFullscreen,
+            onPlayTapped: { playSelected() },
+            onRequestFullscreen: { enterFullscreen() }
+        )
+    }
+
+    /// 点按全屏：先转横屏再出全屏页（v1.0.4 的铺满逻辑按全屏容器尺寸算，
+    /// 横屏才铺满）。方向锁定开着时系统可能不跟转，那时全屏页是竖屏播，
+    /// 转动设备或关锁后再进全屏——待真机验。
+    private func enterFullscreen() {
+        let orientation = UIDevice.current.orientation
+        if orientation != .landscapeLeft, orientation != .landscapeRight {
+            UIDevice.current.setValue(
+                UIInterfaceOrientation.landscapeRight.rawValue, forKey: "orientation")
+            UIViewController.attemptRotationToDeviceOrientation()
         }
-        .padding(.top, 8)
+        isPlayerFullscreen = true
+    }
+
+    /// 全屏返回：回详情页内嵌态，转回竖屏。
+    private func exitFullscreen() {
+        isPlayerFullscreen = false
+        if UIDevice.current.orientation != .portrait {
+            UIDevice.current.setValue(
+                UIInterfaceOrientation.portrait.rawValue, forKey: "orientation")
+            UIViewController.attemptRotationToDeviceOrientation()
+        }
     }
 
     // MARK: - 简介 / 评论 tab
@@ -627,10 +653,11 @@ struct DetailView: View {
         }
     }
 
+    /// 点播：在内嵌播放器里播，停留在详情页，不跳页。
     private func playSelected(startTime: Double = 0) {
         guard let group = currentGroup, let part = currentPart else { return }
         selectedPart = part
-        selectedPlay = PlaySelection(group: group, part: part, startTime: startTime)
+        Task { await playerSession.play(group: group, part: part, startTime: startTime) }
     }
 
     private func toggleCollect() async {
@@ -708,9 +735,11 @@ struct DetailView: View {
         }
         guard let group = currentGroup, let part = currentPart else { return }
         do {
-            // 详情页没有正在播的位置，time_point 传 0。
+            // 内嵌播时用当前播放位置（没播时为 0）。
+            let timePoint = playerSession.player.isPlaying
+                ? Int(playerSession.player.currentTime) : 0
             let message = try await api.sendDanmu(
-                vid: video.id, play: group.play, part: part, content: content, timePoint: 0)
+                vid: video.id, play: group.play, part: part, content: content, timePoint: timePoint)
             danmuText = ""
             showToast(message)
         } catch {
@@ -741,16 +770,4 @@ struct ShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
-struct PlaySelection: Identifiable {
-    let id = UUID()
-    let group: PlayGroup
-    let part: String
-    /// 起播位置（秒）：历史续播用；平常点播为 0，从头播。
-    let startTime: Double
 
-    init(group: PlayGroup, part: String, startTime: Double = 0) {
-        self.group = group
-        self.part = part
-        self.startTime = startTime
-    }
-}

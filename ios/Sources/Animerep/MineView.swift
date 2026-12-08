@@ -6,6 +6,8 @@ struct MineView: View {
     @State private var showLogin = false
     @State private var showLogoutConfirm = false
     @State private var playDownloadItem: DownloadPlayItem?
+    /// 下载播放的会话（点下载行时新建；全屏播，关掉即停）。
+    @State private var downloadSession: PlayerSession?
 
     var body: some View {
         NavigationStack {
@@ -53,17 +55,20 @@ struct MineView: View {
                     } else {
                         ForEach(downloads.downloads) { info in
                             Button {
+                                // 会话与播放项同一动作里建好，全屏页第一次渲染就有会话，
+                                // 不用等 onChange（那会晚一拍，首帧是空页）。
+                                let video = Video(
+                                    id: info.vid, cid: nil, name: info.name, ename: nil,
+                                    area: nil, year: nil, continu: nil, total: nil,
+                                    isend: nil, pic: nil, type: nil, content: nil,
+                                    actor: nil, director: nil, hits: nil, updated_at: nil,
+                                    ischarge: nil, gold: nil)
+                                let group = PlayGroup(
+                                    play: info.play, play_zh: nil,
+                                    single_clarity_display: nil, oid: nil, part: [info.part])
+                                downloadSession = PlayerSession(video: video)
                                 playDownloadItem = DownloadPlayItem(
-                                    video: Video(
-                                        id: info.vid, cid: nil, name: info.name, ename: nil,
-                                        area: nil, year: nil, continu: nil, total: nil,
-                                        isend: nil, pic: nil, type: nil, content: nil,
-                                        actor: nil, director: nil, hits: nil, updated_at: nil,
-                                        ischarge: nil, gold: nil),
-                                    group: PlayGroup(
-                                        play: info.play, play_zh: nil,
-                                        single_clarity_display: nil, oid: nil, part: [info.part]),
-                                    part: info.part)
+                                    video: video, group: group, part: info.part)
                             } label: {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
@@ -120,7 +125,16 @@ struct MineView: View {
                 LoginView()
             }
             .fullScreenCover(item: $playDownloadItem) { item in
-                PlayerView(video: item.video, detail: nil, group: item.group, part: item.part)
+                if let session = downloadSession {
+                    PlayerView(
+                        session: session,
+                        mode: .fullscreen,
+                        isActive: true,
+                        initialPlay: (group: item.group, part: item.part, startTime: 0),
+                        stopOnDisappear: true,
+                        onClose: { playDownloadItem = nil }
+                    )
+                }
             }
             .confirmationDialog(
                 "退出登录？", isPresented: $showLogoutConfirm, titleVisibility: .visible

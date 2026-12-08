@@ -295,16 +295,25 @@ extension VLCPlayer: VLCMediaPlayerDelegate {
 /// 横屏只占屏宽 31%，就是 v1.0.4 换 VLC 的原因）。
 struct VLCDrawableView: UIViewRepresentable {
     let player: VLCPlayer
+    /// v1.0.5：内嵌 + 全屏同时挂着时，只让当前显示的那一个接 drawable——
+    /// 否则内嵌视图的 updateUIView 会把画面抢回藏在全屏后面的内嵌层，
+    /// 全屏变黑。isActive 翻转时 updateUIView 必调（它是 representable
+    /// 的输入），翻回 true 就重新接上，不用重建 UIView。
+    var isActive: Bool = true
 
     func makeUIView(context: Context) -> VLCDrawableContainerView {
         let view = VLCDrawableContainerView()
         view.onLayout = { [weak player] size in player?.drawableSizeChanged(size) }
-        player.attachDrawable(view)
+        if isActive {
+            player.attachDrawable(view)
+        }
         return view
     }
 
     func updateUIView(_ uiView: VLCDrawableContainerView, context: Context) {
-        player.attachDrawable(uiView)
+        if isActive {
+            player.attachDrawable(uiView)
+        }
     }
 }
 
