@@ -17,6 +17,7 @@ enum AnimerepCrypto {
 
     private static func crypt(operation: CCOperation, key: Data, iv: Data, data: Data) -> Data? {
         var out = Data(count: data.count + kCCBlockSizeAES128)
+        let outCapacity = out.count
         var outLength = 0
         let status = out.withUnsafeMutableBytes { outPtr in
             data.withUnsafeBytes { dataPtr in
@@ -29,7 +30,7 @@ enum AnimerepCrypto {
                             keyPtr.baseAddress, key.count,
                             ivPtr.baseAddress,
                             dataPtr.baseAddress, data.count,
-                            outPtr.baseAddress, out.count,
+                            outPtr.baseAddress, outCapacity,
                             &outLength
                         )
                     }
