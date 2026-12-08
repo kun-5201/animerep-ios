@@ -89,7 +89,7 @@ final class VLCPlayer: NSObject, ObservableObject {
     func seek(to seconds: Double) {
         guard seconds.isFinite, seconds >= 0 else { return }
         if mediaPlayer.isPlaying || mediaPlayer.state == .paused {
-            mediaPlayer.time = VLCTime(timeWithInt: Int32(seconds * 1000))
+            mediaPlayer.time = VLCTime(int: Int32(seconds * 1000))
         } else {
             pendingSeek = seconds
         }
@@ -126,9 +126,9 @@ final class VLCPlayer: NSObject, ObservableObject {
 
     /// 接上 VLC 的 drawable（画面宿主 UIView）：VLCDrawableView 建好容器就调这里。
     func attachDrawable(_ view: UIView) {
-        if mediaPlayer.drawable !== view {
-            mediaPlayer.drawable = view
-        }
+        // drawable 在 Swift 里是 Any 类型，没法做 !== 比较；直接赋值，
+        // VLCKit 内部处理重复设置。
+        mediaPlayer.drawable = view
         drawableSizeChanged(view.bounds.size)
     }
 
@@ -211,12 +211,13 @@ final class VLCPlayer: NSObject, ObservableObject {
     // MARK: - 进度轮询
 
     private func pollTime() {
-        let ms = mediaPlayer.time?.intValue ?? 0
+        // time / length 在 Swift 里是非可选 VLCTime（不是可选，别加 ?）。
+        let ms = mediaPlayer.time.intValue
         let seconds = Double(ms) / 1000
         if seconds.isFinite, seconds >= 0 {
             currentTime = seconds
         }
-        if let length = mediaPlayer.media?.length?.intValue, length > 0 {
+        if let length = mediaPlayer.media?.length.intValue, length > 0 {
             duration = Double(length) / 1000
         } else if mediaPlayer.position > 0, currentTime > 0 {
             // 媒体时长还没读到时，用 当前时间 / 播放进度 推算。
@@ -245,9 +246,10 @@ extension VLCPlayer: VLCMediaPlayerDelegate {
             isPlaying = true
             isBuffering = false
             errorMessage = nil
-            if let seek = pendingSeek {
+            // 注意：局部常量不能叫 seek，会遮住同名方法 seek(to:)。
+            if let pending = pendingSeek {
                 pendingSeek = nil
-                seek(to: seek)
+                seek(to: pending)
             }
             mediaPlayer.rate = Float(playbackSpeed)
         case .paused:

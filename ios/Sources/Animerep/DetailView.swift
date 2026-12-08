@@ -17,6 +17,23 @@ struct DetailView: View {
     let resumeTime: Double = 0
     let autoPlay: Bool = false
 
+    // 显式 init：结构体带默认值属性的 memberwise init 在跨文件调用时
+    // 不可靠（CI 曾报 extra arguments），这里写死四个历史参数，
+    // 平常入口 DetailView(video:) 行为不变。
+    init(
+        video: Video,
+        initialPart: String? = nil,
+        initialPlay: String? = nil,
+        resumeTime: Double = 0,
+        autoPlay: Bool = false
+    ) {
+        self.video = video
+        self.initialPart = initialPart
+        self.initialPlay = initialPlay
+        self.resumeTime = resumeTime
+        self.autoPlay = autoPlay
+    }
+
     @StateObject private var api = APIClient.shared
     @StateObject private var downloads = DownloadStore.shared
 

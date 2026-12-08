@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 历史行点按进详情页的导航目标：带上历史记的那一集（part / play 源）
 /// 与看到的时间点，进详情页后默认选中那一集并从该时间点续播。
-struct HistoryPlayTarget: Identifiable {
+struct HistoryPlayTarget: Identifiable, Hashable {
     let id = UUID()
     let video: Video
     let part: String?
