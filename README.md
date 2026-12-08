@@ -14,7 +14,8 @@ animerep.com 的非官方第三方 iOS 客户端（SwiftUI 原生 App，未签�
 
 ## 版本
 
-v1.0.0。App 内不写构建日期、构建号与 commit。
+v1.0.1。App 内不写构建日期、构建号与 commit。
+- v1.0.1：注册表不可达时用内置兜底 host（`http://bkbfdm.cenmo.fun`），不再弹“无法获取服务器地址”；注册表尝试改并发、总预算约 8 秒。见 GAP_AUDIT.md §7。
 
 ## 接口
 

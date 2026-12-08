@@ -40,6 +40,10 @@ final class APIClient: ObservableObject {
     private let deviceIdKey = "animerep.device.id"
     private let hostCacheTTL: TimeInterval = 6 * 3600
 
+    /// 内置兜底业务 host：2026-12-08 多次实测存活，走 80 端口，任何网络都通。
+    /// 只在注册表全部不可达时用；注册表仍优先走（host 可能会轮换）。
+    private static let fallbackHost = "http://bkbfdm.cenmo.fun"
+
     private(set) var token: String? {
         didSet { isLoggedIn = token != nil }
     }
@@ -110,7 +114,7 @@ final class APIClient: ObservableObject {
         var urlString = "http://\(host):7862/app/config/host"
         if let ip { urlString = "http://\(ip):7862/app/config/host" }
         guard let url = URL(string: urlString) else { throw APIError.noHost }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
         request.httpMethod = "GET"
         for (key, value) in authHeaders() { request.setValue(value, forHTTPHeaderField: key) }
         if ip != nil { request.setValue(host, forHTTPHeaderField: "Host") }
@@ -141,7 +145,8 @@ final class APIClient: ObservableObject {
         }
     }
 
-    /// 拿真实业务 host：先读 6 小时缓存 → 直接问注册表 → DoH 解析后直连 IP。
+    /// 拿真实业务 host：先读 6 小时缓存 → 4 个注册表域名并发问（单次 5 秒、总预算约 8 秒）
+    /// → 过期缓存 → 内置兜底 host。注册表全灭时不再抛错，首页不再弹“无法获取服务器地址”。
     func apiHost() async throws -> String {
         if let cached = UserDefaults.standard.string(forKey: hostCacheKey),
             let ts = UserDefaults.standard.object(forKey: hostCacheTimeKey) as? Date,
@@ -149,22 +154,53 @@ final class APIClient: ObservableObject {
         {
             return cached
         }
-        for domain in registryHosts() {
-            if let host = try? await registryRequest(host: domain, ip: nil) {
-                cacheHost(host)
-                return host
+        let host = await withTaskGroup(of: String?.self) { group in
+            group.addTask { await self.tryRegistryConcurrently() }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                return nil
             }
-            for ip in await dohResolve(domain) {
-                if let host = try? await registryRequest(host: domain, ip: ip) {
-                    cacheHost(host)
-                    return host
-                }
+            for await value in group {
+                group.cancelAll()
+                return value
             }
+            return nil
+        }
+        if let host {
+            cacheHost(host)
+            return host
         }
         if let cached = UserDefaults.standard.string(forKey: hostCacheKey) {
             return cached
         }
-        throw APIError.noHost
+        cacheHost(Self.fallbackHost)
+        return Self.fallbackHost
+    }
+
+    /// 4 个注册表域名并发尝试：先直连，失败再 DoH 解析后直连 IP；第一个成功即返回。
+    private func tryRegistryConcurrently() async -> String? {
+        await withTaskGroup(of: String?.self) { group in
+            for domain in registryHosts() {
+                group.addTask {
+                    if let host = try? await self.registryRequest(host: domain, ip: nil) {
+                        return host
+                    }
+                    for ip in await self.dohResolve(domain) {
+                        if let host = try? await self.registryRequest(host: domain, ip: ip) {
+                            return host
+                        }
+                    }
+                    return nil
+                }
+            }
+            for await result in group {
+                if let host = result {
+                    group.cancelAll()
+                    return host
+                }
+            }
+            return nil
+        }
     }
 
     private func cacheHost(_ host: String) {
