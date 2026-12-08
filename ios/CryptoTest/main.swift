@@ -38,11 +38,30 @@ do {
 }
 
 let sample = "{\"hello\":\"world\",\"n\":42}"
-guard let enc = AnimerepCrypto.apiEncrypt(sample),
-    let dec = try? AnimerepCrypto.apiDecrypt(enc),
-    dec == sample
-else {
-    print("FAIL: apiEncrypt/apiDecrypt round-trip mismatch")
+// 逐项诊断 encrypt 链：哪一步返回 nil / 抛错就打印出来，不猜。
+let sampleData = Data(sample.utf8)
+let aesOK = AnimerepCrypto.aesCBCEncrypt(key: Data("0123456789abcdef".utf8), iv: Data("fedcba9876543210".utf8), plaintext: sampleData) != nil
+print("diag: aesCBCEncrypt " + (aesOK ? "OK" : "nil"))
+let pub = AnimerepCrypto.rsaPublicKey()
+print("diag: rsaPublicKey " + (pub == nil ? "nil" : "OK"))
+if let pub {
+    let rsaOK = AnimerepCrypto.rsaEncryptPKCS1(Data("0123456789abcdef".utf8), with: pub) != nil
+    print("diag: rsaEncryptPKCS1 " + (rsaOK ? "OK" : "nil"))
+}
+guard let enc = AnimerepCrypto.apiEncrypt(sample) else {
+    print("FAIL: apiEncrypt returned nil")
+    exit(1)
+}
+do {
+    let dec = try AnimerepCrypto.apiDecrypt(enc)
+    guard dec == sample else {
+        print("FAIL: round-trip decrypted but differs")
+        print("expected: \(sample)")
+        print("got: \(dec)")
+        exit(1)
+    }
+} catch {
+    print("FAIL: apiDecrypt of round-trip threw: \(error.localizedDescription)")
     exit(1)
 }
 print("PASS: apiEncrypt/apiDecrypt round-trip")
