@@ -12,10 +12,10 @@ struct DetailView: View {
     // v1.0.4：从历史记录点进来时带的参数——默认选中历史记的那一集
     //（initialPart / initialPlay），autoPlay 时进页就从 resumeTime 处续播。
     // 平常入口（首页/搜索/推荐）四个参数全是默认值，行为不变。
-    let initialPart: String? = nil
-    let initialPlay: String? = nil
-    let resumeTime: Double = 0
-    let autoPlay: Bool = false
+    let initialPart: String?
+    let initialPlay: String?
+    let resumeTime: Double
+    let autoPlay: Bool
 
     // 显式 init：结构体带默认值属性的 memberwise init 在跨文件调用时
     // 不可靠（CI 曾报 extra arguments），这里写死四个历史参数，
