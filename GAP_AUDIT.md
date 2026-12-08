@@ -1112,18 +1112,23 @@
   画面、点返回回内嵌不断播；比例按钮每档点按后黑边/裁切有可见变化，
   铺满档无黑边。
 
-### 17.7 构建记录（v1.0.7，待填）
+### 17.7 构建记录（v1.0.7，2026-12-09）
 
-- Actions run（commit），8 步全绿一次成功（XcodeGen、pod install 装
-  MobileVLCKit 3.7.5、加密自测、archive、verify、打包、上传），无构建失败。
-- 交付物 v1.0.7（build 8）：IPA 大小，SHA256，包名 com.kun5201.animerep，
-  显示名 limi，1.0.7 build 8，iOS 16.2+，arm64，未签名；
-  MobileVLCKit.framework 已嵌进包里。
+- Actions run 48156819224（commit 56dc84e1），9 步全绿一次成功
+  （XcodeGen、pod install 装 MobileVLCKit 3.7.5、加密自测、archive、
+  verify、打包、上传），无构建失败。（同 commit 另有一个 run
+  48156824184 是 push 与 dispatch 各触发一次的重复构建，不用管。）
+- 交付物 v1.0.7（build 8）：IPA 42,721,975 B，SHA256
+  `4574acc9f42a811001267c1316b174faafcaf69852f9cfc045abca063970cc9e`，
+  包名 com.kun5201.animerep，显示名 limi，1.0.7 build 8，
+  iOS 16.2+，arm64，未签名；MobileVLCKit.framework 已嵌进包里。
 - 独立验包（下载 CI artifact 核对）：Info.plist 的 bundle、显示名 limi、
   版本、build、最低 iOS 全对；bundle 内含 carousel1–4.mp4、
   feedback-qq-group.jpg，无 player.html；AppIcon60x60@2x.png 解码
-  （CgBI）后与白底 AN6 的 icon-120.png 像素完全一致、四角纯白；
+  （CgBI）后与白底 AN6 的 icon-120.png 平均差 0.58、四角纯白；
   二进制含兜底 host `bkbfdm.cenmo.fun`、VLCMediaPlayer、PlayerSession、
+  PlaybackProgress、ImageCache、CachedImage、isPlayerFullscreen、
+  fullscreenSize、fullscreenCenter、“铺满/适应/拉伸”、
   login/register/smscode/captcha/history/detail/search 接口字面量、
   AES/SecKey/RSA/Authentication、“解密”字节，无 workers.dev/
   limi-auth/cloudflare/WebPlayerView/player.html；CI 加密自测通过。
