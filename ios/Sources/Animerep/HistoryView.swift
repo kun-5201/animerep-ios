@@ -19,12 +19,16 @@ struct HistoryView: View {
     @State private var errorMessage: String?
     @State private var showClearConfirm = false
     @State private var showLogin = false
-    @State private var playTarget: HistoryPlayTarget?
+    // v1.0.4：行点按进详情页用 NavigationPath 编程式导航——
+    // navigationDestination(item:) 要 iOS 17+，本 App 最低 16.2，
+    // 用 path.append + navigationDestination(for:)（iOS 16 可用），
+    // 行样式也不变（不用 NavigationLink，不会多出 chevron）。
+    @State private var navPath = NavigationPath()
 
     private let pageSize = 20
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $navPath) {
             Group {
                 if api.isLoggedIn {
                     serverList
@@ -58,7 +62,7 @@ struct HistoryView: View {
                 Task { await load() }
             }
             .refreshable { await load() }
-            .navigationDestination(item: $playTarget) { target in
+            .navigationDestination(for: HistoryPlayTarget.self) { target in
                 DetailView(
                     video: target.video,
                     initialPart: target.part,
@@ -104,7 +108,7 @@ struct HistoryView: View {
                             // 最小 Video 进详情页（详情页自己按 id 拉详情）。
                             // vid 也没有的行点按无反应（拉不到详情，不编假数据）。
                             if let target = serverTarget(for: item) {
-                                playTarget = target
+                                navPath.append(target)
                             }
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
@@ -153,7 +157,7 @@ struct HistoryView: View {
                         )
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            playTarget = localTarget(for: item)
+                            navPath.append(localTarget(for: item))
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button(role: .destructive) {
