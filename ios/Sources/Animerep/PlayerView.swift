@@ -297,8 +297,15 @@ struct PlayerView: View {
     /// 全屏状态（详情页 isPlayerFullscreen；MineView 下载播放恒为 true）。
     let isFullscreen: Bool
     /// 父级 GeometryReader 给的尺寸（详情页内容区 / MineView 全屏 cover）；
-    /// 真转方向后，全屏时它就是横屏真窗口尺寸，内嵌时是竖屏内容区尺寸。
+    /// 父级 GeometryReader 给的尺寸：内嵌时是竖屏内容区尺寸；全屏时是
+    /// 横屏安全区尺寸——不是真窗口尺寸（NavigationStack 里 GeometryReader
+    /// 给的是安全区尺寸，横屏灵动岛一侧约 59pt），全屏帧不能直接用它
+    /// （v1.0.8 真机：画框短了一截、右边漏出详情页底色）。
     let screenSize: CGSize
+    /// 全屏帧与中心（详情页 / MineView 按真窗口尺寸算好传进来；
+    /// 不传时退回 screenSize 长边 × 短边、中心取 screenSize 中心）。
+    let fullscreenSize: CGSize?
+    let fullscreenCenter: CGPoint?
     /// 父级 GeometryReader 的安全区（横屏时灵动岛一侧、Home Indicator 一侧），
     /// 全屏控制层按它留边；内嵌时不用。
     let safeAreaInsets: EdgeInsets
@@ -333,6 +340,8 @@ struct PlayerView: View {
         session: PlayerSession,
         isFullscreen: Bool,
         screenSize: CGSize,
+        fullscreenSize: CGSize? = nil,
+        fullscreenCenter: CGPoint? = nil,
         safeAreaInsets: EdgeInsets = EdgeInsets(),
         initialPlay: (group: PlayGroup, part: String, startTime: Double)? = nil,
         stopOnDisappear: Bool = false,
@@ -344,6 +353,8 @@ struct PlayerView: View {
         self._player = ObservedObject(wrappedValue: session.player)
         self.isFullscreen = isFullscreen
         self.screenSize = screenSize
+        self.fullscreenSize = fullscreenSize
+        self.fullscreenCenter = fullscreenCenter
         self.safeAreaInsets = safeAreaInsets
         self.initialPlay = initialPlay
         self.stopOnDisappear = stopOnDisappear
@@ -354,17 +365,21 @@ struct PlayerView: View {
 
     /// 横屏 = 全屏（真转方向后，全屏时界面就是横屏）。
     private var isLandscape: Bool { isFullscreen }
-    /// 全屏帧：真转方向后 screenSize 就是横屏真窗口尺寸，直接盖满；
-    /// 内嵌：宽度 × 16:9。
+    /// 全屏帧：传进来的真窗口尺寸（长边 × 短边），直接盖满屏幕；
+    /// 不传时退回 screenSize；内嵌：宽度 × 16:9。
+    /// v1.0.9：不许直接用 screenSize 当全屏帧——它是安全区尺寸，
+    /// 横屏会短一截、右边漏出详情页底色（v1.0.8 真机）。
     private var frameSize: CGSize {
         if isFullscreen {
+            if let fullscreenSize { return fullscreenSize }
             return screenSize
         }
         return CGSize(width: screenSize.width, height: screenSize.width * 9 / 16)
     }
-    /// 中心：全屏时屏幕中心；内嵌时页面顶部。
+    /// 中心：全屏时窗口中心（调用方换算到本视图坐标系）；内嵌时页面顶部。
     private var center: CGPoint {
         if isFullscreen {
+            if let fullscreenCenter { return fullscreenCenter }
             return CGPoint(x: screenSize.width / 2, y: screenSize.height / 2)
         }
         return CGPoint(x: screenSize.width / 2, y: screenSize.width * 9 / 32)

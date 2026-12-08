@@ -98,6 +98,22 @@ struct DetailView: View {
     var body: some View {
         GeometryReader { screen in
             let size = screen.size
+            // v1.0.9 全屏帧按真窗口尺寸算：GeometryReader 在 NavigationStack
+            // 里给的是安全区尺寸（横屏灵动岛一侧约 59pt），v1.0.8 直接用它
+            // 当全屏帧，画框短了一截、右边漏出详情页底色（用户 07:47 截图，
+            // 画框右边缘停在约 1030px，右边 176px 漏底色；实测画框是安全区
+            // 尺寸、摆在窗口原点）。
+            // .ignoresSafeArea() 扩不了一个已经写死的 frame。
+            // 长边 × 短边防旋转过渡瞬间 bounds 还是竖屏；中心按窗口中心
+            // 换算到本视图坐标系（用实测的 global 原点，不假设 inset 值）。
+            let windowBounds = UIScreen.main.bounds.size
+            let fullscreenSize = CGSize(
+                width: max(windowBounds.width, windowBounds.height),
+                height: min(windowBounds.width, windowBounds.height))
+            let globalOrigin = screen.frame(in: .global).origin
+            let fullscreenCenter = CGPoint(
+                x: fullscreenSize.width / 2 - globalOrigin.x,
+                y: fullscreenSize.height / 2 - globalOrigin.y)
             ZStack(alignment: .bottom) {
                 bg.ignoresSafeArea()
                 VStack(spacing: 0) {
@@ -122,14 +138,18 @@ struct DetailView: View {
                 }
                 // 唯一的播放器：一直挂在这里；全屏只是状态 + 真转方向，
                 // 不建新页面、不重新接 drawable、不重建播放器。
-                // v1.0.8：真转方向（OrientationLock）后，全屏时界面本身就是
-                // 横屏，screen.size 就是横屏真窗口尺寸，播放器直接盖满；
-                // v1.0.6/v1.0.7 的软件旋转已删——它没真正盖满屏，详情页的
-                // 剧集方块会从旁边漏出来（用户 06:32 截图）。
+                // v1.0.8：真转方向（OrientationLock），v1.0.6/v1.0.7 的软件
+                // 旋转已删——它没真正盖满屏，详情页的剧集方块会从旁边漏出来
+                // （用户 06:32 截图）。
+                // v1.0.9：全屏帧不许直接用 screen.size——GeometryReader 给
+                // 的是安全区尺寸（v1.0.8 的注释写错了），帧与中心按上面算好
+                // 的真窗口尺寸传进来（fullscreenSize / fullscreenCenter）。
                 PlayerView(
                     session: playerSession,
                     isFullscreen: isPlayerFullscreen,
                     screenSize: size,
+                    fullscreenSize: fullscreenSize,
+                    fullscreenCenter: fullscreenCenter,
                     safeAreaInsets: screen.safeAreaInsets,
                     onPlayTapped: { playSelected() },
                     onRequestFullscreen: { enterFullscreen() },
