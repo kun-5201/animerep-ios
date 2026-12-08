@@ -1,6 +1,6 @@
 import AVFoundation
 import SwiftUI
-import VLCKit
+import MobileVLCKit
 
 /// 分集播放引擎：MobileVLCKit（VLCMediaPlayer + drawable），v1.0.4 起替代
 /// 原来的 NativePlayer / AVPlayer。
