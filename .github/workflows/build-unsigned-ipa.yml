@@ -1,0 +1,78 @@
+name: Build Unsigned IPA
+
+# 把动漫共和国（animerep.com）第三方客户端编成未签名 IPA，
+# 供侧载工具（AltStore、Sideloadly、eSign、全能签等）用自己的 Apple ID
+# 重签后安装。
+#
+# 注意：App 内不许出现构建信息，所以流水线不生成
+# BuildInfo.generated.swift，也不写任何版本以外的构建信息。
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    # 2026-11-17 实测（lizi 项目）：macOS arm64 编译机池子没空，连续排队
+    # 16-17 分钟后被取消；改成 macos-26-intel 后不到 1 分钟接单、4 分钟编完
+    # 成功（同一个 Xcode，照样编 arm64 的 iOS 包）。所以这里直接用
+    # macos-26-intel，不用 macos-latest / macos-26 / xcode-27。
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # project.yml 是唯一事实来源（XcodeGen）；重新生成 Xcode 工程，
+      # 保证 archive 包含 project.yml 里的全部 target 与资源。
+      - name: Generate Xcode project (XcodeGen)
+        run: |
+          brew install xcodegen
+          cd ios
+          xcodegen generate
+
+      - name: Archive the iOS app (unsigned)
+        run: |
+          mkdir -p .build
+          xcodebuild archive \
+            -project ios/Animerep.xcodeproj \
+            -scheme Animerep \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath .build/Animerep.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS=""
+
+      - name: Verify the app bundle
+        run: |
+          APP_PATH="$(find .build/Animerep.xcarchive/Products/Applications -maxdepth 1 -name '*.app' -print -quit)"
+          echo "app: $APP_PATH"
+          ls "$APP_PATH"
+          echo "--- bundle id / arch ---"
+          test "$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP_PATH/Info.plist")" = "com.kun5201.animerep" || { echo "::error::bundle id is not com.kun5201.animerep"; exit 1; }
+          /usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP_PATH/Info.plist"
+          lipo -archs "$APP_PATH/Animerep"
+          echo "--- encryption export declaration must be false ---"
+          test "$(/usr/libexec/PlistBuddy -c "Print ITSAppUsesNonExemptEncryption" "$APP_PATH/Info.plist")" = "false" || { echo "::error::ITSAppUsesNonExemptEncryption is not false"; exit 1; }
+
+      - name: Package the IPA
+        run: |
+          mkdir -p Payload dist
+          APP_PATH="$(find .build/Animerep.xcarchive/Products/Applications -maxdepth 1 -name '*.app' -print -quit)"
+          if [ -z "$APP_PATH" ]; then
+            echo "::error::No .app found in archive" >&2
+            exit 1
+          fi
+          cp -R "$APP_PATH" Payload/
+          zip -qr dist/animerep.ipa Payload
+
+      - name: Upload the IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: animerep-ipa
+          path: dist/animerep.ipa
+          if-no-files-found: error

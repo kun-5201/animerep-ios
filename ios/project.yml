@@ -1,0 +1,46 @@
+name: Animerep
+
+options:
+  bundleIdPrefix: com.kun5201
+  deploymentTarget:
+    iOS: "16.2"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.2"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  Animerep:
+    type: application
+    platform: iOS
+    sources:
+      - Sources/Animerep
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kun5201.animerep
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      # info.path 是 XcodeGen 必填项（缺了整个 spec 解码失败）——它不是
+      # 「读磁盘上已有的 plist」，而是 XcodeGen 生成工程时把下面 properties
+      # 写成 Info.plist 的落盘路径（构建机上生成，不进提交）。
+      path: Sources/Animerep/Info.plist
+      properties:
+        CFBundleDisplayName: 动漫共和国
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UILaunchScreen: {}
+        ITSAppUsesNonExemptEncryption: false
+        # 业务 host 与解析域名是明文 HTTP，必须放行；视频直链本身是 HTTPS。
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        UIBackgroundModes:
+          - audio
