@@ -243,15 +243,21 @@ func formatPlayerTime(_ seconds: Double) -> String {
     return String(format: "%02d:%02d", m, sec)
 }
 
-/// 视频比例：自动（等比适应）/ 拉伸（铺满）/ 裁剪（等比裁剪），对应 AVLayerVideoGravity。
+/// 视频比例：自动 / 拉伸 / 裁剪，对应 AVLayerVideoGravity。
+///
+/// 自动按方向自适应（v1.0.4）：横屏全屏时铺满（.resizeAspectFill——2.35:1
+/// 视频在 19.5:9 屏上左右各裁约 4%，不拉伸、不变形）；竖屏保持等比适应
+/// （.resizeAspect，按宽度正常显示）。手动选的拉伸/裁剪不受方向影响，
+/// 按用户选法来。videoRatio 始终是唯一事实来源，gravity 每次现算，
+/// 所以比例按钮与面板上显示的模式永远和实际生效的一致。
 enum PlayerRatio: String, CaseIterable {
     case auto = "自动"
     case stretch = "拉伸"
     case crop = "裁剪"
 
-    var gravity: AVLayerVideoGravity {
+    func gravity(isLandscape: Bool) -> AVLayerVideoGravity {
         switch self {
-        case .auto: return .resizeAspect
+        case .auto: return isLandscape ? .resizeAspectFill : .resizeAspect
         case .stretch: return .resize
         case .crop: return .resizeAspectFill
         }

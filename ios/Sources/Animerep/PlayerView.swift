@@ -89,11 +89,13 @@ struct PlayerView: View {
                 }
                 .onAppear {
                     isLandscape = proxy.size.width > proxy.size.height
+                    applyRatioGravity()
                 }
                 .onChange(of: proxy.size) { size in
                     let landscape = size.width > size.height
                     if landscape != isLandscape {
                         isLandscape = landscape
+                        applyRatioGravity()
                         if landscape {
                             resetHideBarsTimer()
                         } else {
@@ -479,6 +481,13 @@ struct PlayerView: View {
         .buttonStyle(.plain)
     }
 
+    /// 按当前模式 + 当前方向算出实际生效的 gravity 并应用：自动在横屏
+    /// 铺满、竖屏等比；手动拉伸/裁剪不受方向影响。方向变化、手动选模式、
+    /// 进页面时都走这里，不要只在初始化时算一次。
+    private func applyRatioGravity() {
+        player.setVideoGravity(videoRatio.gravity(isLandscape: isLandscape))
+    }
+
     private func togglePanel(_ panel: PlayerPanel) {
         if openPanel == panel {
             openPanel = nil
@@ -567,7 +576,7 @@ struct PlayerView: View {
                     currentIndex: PlayerRatio.allCases.firstIndex(of: videoRatio) ?? 0
                 ) { index in
                     videoRatio = PlayerRatio.allCases[index]
-                    player.setVideoGravity(videoRatio.gravity)
+                    applyRatioGravity()
                     openPanel = nil
                     resetHideBarsTimer()
                 }
