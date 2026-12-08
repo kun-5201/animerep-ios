@@ -114,10 +114,13 @@ struct ResolvedURL: Identifiable, Hashable {
     let width: Int?
     let height: Int?
     /// 解析服务返回的编码名（jx playAddr 的 vcodec 字段；可能为空，见 162 集诊断）。
-    let vcodec: String? = nil
+    /// 注意：这里不能写 `= nil` 默认值——Swift 里带默认值的 let 在 init 里
+    /// 不可再赋值（“may only be initialized once”），memberwise 初始化器
+    /// 也因此不接受 vcodec 参数（run 48000116513 的 extra argument 就是
+    /// 这么来的）；所以 vcodec 无默认值，由下面显式 init 赋值。
+    let vcodec: String?
 
-    /// 显式初始化器（不用默认 memberwise 初始化器：Xcode 26.6 下带 vcodec 的
-    /// 调用会被报 extra argument，见 run 48000116513）。id 用默认 UUID()。
+    /// 显式初始化器（vcodec 缺省为 nil）。id 用默认 UUID()。
     init(url: String, name: String, type: String, bitrate: Int?, width: Int?, height: Int?, vcodec: String? = nil) {
         self.url = url
         self.name = name
