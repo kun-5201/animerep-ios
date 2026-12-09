@@ -656,15 +656,16 @@ struct PlayerView: View {
                 // 覆盖层已删，改回跟原版一样藏在顶栏里；3.5 秒藏条时它
                 // 跟着藏，点画面叫出控制条时它跟着出来）。返回键无圆底、
                 // 无玻璃效果，只留白色 chevron（顶栏黑渐变罩保证可读）；
-                // 28×28、13pt，比 15pt 的标题字还略小，明显比顶栏其他
-                // 44×34、18pt 图标的按钮小。
+                // 28×28、12pt：箭头与 15pt 标题的字形同高（字形实测约
+                // 16px 高，箭头 12pt 与之同高），垂直中心与标题字形中心
+                // 对齐；按钮 frame 保持 28，点按区不动。
                 VStack {
                     HStack(spacing: 4) {
                         Button {
                             onClose?()
                         } label: {
                             Image(systemName: "chevron.left")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.system(size: 12, weight: .semibold))
                                 .foregroundColor(.white)
                                 .frame(width: 28, height: 28)
                         }
