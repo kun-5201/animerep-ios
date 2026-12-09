@@ -1364,3 +1364,64 @@
   不断播；详情页下面的点按（剧集方块、简介/评论 tab、反馈/下载/
   收藏/分享）不再被播放器点按区吃掉；选集面板、比例每档、切集、
   弹幕、投屏。
+
+## 21. v1.0.11 比例改在 UIKit 层做（2026-12-09，用户 08:38 贴 diff，附 IMG_7808 真机证据；只做这份 diff）
+
+- 用户证据：IMG_7808，横屏 2576×1184 窗口里画面仍是 16:9 等比、
+  左右各约 235px 黑边，即“自动”在横屏没铺满。
+- 根因：v1.0.4–v1.0.10 用 libvlc 的 videoCropGeometry 做“铺满”，
+  真机上不生效（libvlc 的裁剪字符串在 iOS 画面层不走预期路径）。
+- 改法（VLCPlayer.swift）：VLC 永远只做等比适应，渲染进容器里的
+  videoHost 子视图；比例全在 UIKit 层做——铺满 = videoHost 按
+  max(宽比, 高比) 放大成视频比例的“外接框”居中，超出部分被容器
+  clipsToBounds 裁掉；拉伸 = videoHost 先等比再按 x/y 分别缩放满框；
+  适应 = videoHost 等于容器居中。applyVideoRatio 开头先把
+  videoCropGeometry / videoAspectRatio 都清 nil，不再依赖 VLC 的
+  裁剪/比例字符串。
+- attachDrawable 签名改成 attachDrawable(_ view:
+  VLCDrawableContainerView)，drawable 设给 view.videoHost，并记下
+  container（weak）；调用方 VLCDrawableView 传的本就是
+  VLCDrawableContainerView，不用改。
+- 视频像素尺寸起播后才有、换集换画质会变：0.25 秒轮询里读
+  mediaPlayer.videoSize，变了就记下 lastVideoSize 并 applyVideoRatio()
+  重排。比例四档语义不变（自动横屏铺满/竖屏适应，铺满裁切盖满，
+  适应整部完整，拉伸强制拉满）。
+- 待真机验证：自动横屏铺满（左右零黑边）、适应左右黑边对称且纯黑、
+  铺满裁切盖满、拉伸满框不变形错位、换集/换画质后比例重排、起播瞬间
+  不闪等比再跳铺满。
+
+## 22. v1.0.12 点按层（2026-12-09，用户 08:38 贴 diff；只做这份 diff）
+
+- 用户报：全屏点画面，控制条出不来。
+- 根因：VLC 的画面视图是 UIKit 视图，会把点按吃掉（libvlc 的 iOS
+  画面层自带点按识别），外层 SwiftUI 的 onTapGesture 收不到。
+- 改法（PlayerView.swift + VLCPlayer.swift）：画面层一律不参与点按——
+  VLCDrawableView 加 .allowsHitTesting(false)；VLCDrawableContainerView
+  与 videoHost 的 isUserInteractionEnabled = false；外层 body 里的
+  .contentShape(Rectangle()) + .onTapGesture { handlePlayerTap() } 删掉
+  （v1.0.10 的挂法）；在 playerArea 的 ZStack 里、弹幕层之后加一层
+  Color.clear.contentShape(Rectangle()).onTapGesture { handlePlayerTap() }，
+  盖在画面/弹幕上面、控制层下面——点空白处切换控制条显隐，控制条上
+  的按钮在它上面，优先响应。
+- 待真机验证：全屏点画面控制条出得来/藏得掉；内嵌点画面同样；控制条
+  上的按钮（播放/下一集/弹幕/比例/倍速/清晰度/选集）与选集面板点按
+  不受影响；详情页下面的点按（剧集方块、简介/评论 tab、反馈/下载/
+  收藏/分享）不再被播放器点按区吃掉（v1.0.10 已修，本版保持）。
+
+## 23. v1.0.13 回后台自动暂停（2026-12-09，用户 08:38 贴 diff；只做这份 diff）
+
+- 用户报：“回后台视频还在播”。
+- 改法（VLCPlayer.swift）：init 里注册
+  UIApplication.didEnterBackgroundNotification → pauseForBackground()，
+  正在播或还在 buffering/opening 都停（mediaPlayer.pause()）；deinit
+  里移除 observer。handleStateChange 的 .playing 分支开头：若
+  UIApplication.shared.applicationState == .background，立刻
+  mediaPlayer.pause() 并 return——进后台时还在缓冲、后台才起播成功也
+  停住，不在后台出声。回前台不自动续播，用户点播放再继续。
+- 注意：UIBackgroundModes 里的 audio 仍保留（后台音频能力本身不动），
+  只是播放器主动在进后台时停住；这是用户要的行为，不是系统限制。
+- 待真机验证：上滑回桌面、切 App、锁屏三种回后台都停；回前台不自动
+  续播、点播放继续；进后台时正在缓冲的集回前台不自动出声；前台正常
+  播放不受影响。
+
+### 23.1 构建记录（v1.0.13，2026-12-09）

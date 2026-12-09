@@ -405,10 +405,6 @@ struct PlayerView: View {
             }()
             playerArea(containerWidth: size.width)
                 .frame(width: size.width, height: size.height)
-                // 点按区只限画框本身（v1.0.9 的 contentShape 挂在 .position
-                // 之后，等于整页都是播放器的点按区，会吃掉详情页下面的点按）。
-                .contentShape(Rectangle())
-                .onTapGesture { handlePlayerTap() }
                 .position(x: center.x, y: center.y)
         }
             .onAppear {
@@ -476,10 +472,19 @@ struct PlayerView: View {
         ZStack {
             Color.black
             VLCDrawableView(player: player)
+                // v1.0.12：VLC 的画面视图是 UIKit 视图，会把点按吃掉（libvlc 的
+                // iOS 画面层自带点按识别），外层 SwiftUI 的 onTapGesture 收不到
+                // ——全屏点画面控制条出不来。画面层一律不参与点按。
+                .allowsHitTesting(false)
             // 弹幕层（只全屏横屏）：盖在画面上，不挡手势。
             if isLandscape, session.danmuEnabled {
                 DanmuOverlayView(engine: session.danmuEngine, width: containerWidth)
             }
+            // 点按层：盖在画面/弹幕上面、控制层下面。点空白处切换控制条显隐
+            //（控制条上的按钮在它上面，优先响应）。
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { handlePlayerTap() }
             if !session.hasStarted {
                 idleCover
             } else if session.isResolving {

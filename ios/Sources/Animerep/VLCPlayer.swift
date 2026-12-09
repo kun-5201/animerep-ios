@@ -64,8 +64,13 @@ final class VLCPlayer: NSObject, ObservableObject {
     private var videoRatio: PlayerRatio = .auto
     private var isLandscape = false
     private var drawableSize: CGSize = .zero
+    /// v1.0.11：画面容器（比例在 UIKit 层做，见 applyVideoRatio）。
+    private weak var container: VLCDrawableContainerView?
+    /// 上次排版用的视频像素尺寸；轮询发现变了（起播拿到尺寸 / 换集换画质）就重排。
+    private var lastVideoSize: CGSize = .zero
     private var pendingSeek: Double?
     private var pollTimer: Timer?
+    private var backgroundObserver: NSObjectProtocol?
 
     override init() {
         super.init()
@@ -79,10 +84,21 @@ final class VLCPlayer: NSObject, ObservableObject {
         }
         pollTimer = timer
         RunLoop.main.add(timer, forMode: .common)
+        // v1.0.13：回后台（上滑回桌面 / 切 App / 锁屏）自动暂停，回前台不自动续播，
+        // 用户点播放再继续（用户报：回后台视频还在播）。
+        backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.pauseForBackground()
+        }
     }
 
     deinit {
         pollTimer?.invalidate()
+        if let backgroundObserver {
+            NotificationCenter.default.removeObserver(backgroundObserver)
+        }
         mediaPlayer.stop()
     }
 
@@ -112,6 +128,14 @@ final class VLCPlayer: NSObject, ObservableObject {
     }
 
     func togglePlay() { isPlaying ? pause() : play() }
+
+    /// 进后台暂停（正在播或还在缓冲起播都停）。
+    private func pauseForBackground() {
+        if mediaPlayer.isPlaying || mediaPlayer.state == .buffering
+            || mediaPlayer.state == .opening {
+            mediaPlayer.pause()
+        }
+    }
 
     /// 快进/快退（滑动进度条松手时用）。还没起播时先记下来，进 playing 再 seek。
     func seek(to seconds: Double) {
@@ -153,11 +177,12 @@ final class VLCPlayer: NSObject, ObservableObject {
         applyVideoRatio()
     }
 
-    /// 接上 VLC 的 drawable（画面宿主 UIView）：VLCDrawableView 建好容器就调这里。
-    func attachDrawable(_ view: UIView) {
-        // drawable 在 Swift 里是 Any 类型，没法做 !== 比较；直接赋值，
-        // VLCKit 内部处理重复设置。
-        mediaPlayer.drawable = view
+    /// 接上 VLC 的 drawable：画面渲染进容器里的 videoHost 子视图，
+    /// 容器负责裁切（clipsToBounds），比例靠改 videoHost 的帧实现。
+    func attachDrawable(_ view: VLCDrawableContainerView) {
+        container = view
+        // drawable 在 Swift 里是 Any 类型，没法做 !== 比较；直接赋值。
+        mediaPlayer.drawable = view.videoHost
         drawableSizeChanged(view.bounds.size)
     }
 
@@ -169,33 +194,47 @@ final class VLCPlayer: NSObject, ObservableObject {
         applyVideoRatio()
     }
 
+    /// v1.0.11：比例改在 UIKit 层做。v1.0.4–v1.0.10 用 libvlc 的
+    /// videoCropGeometry 做“铺满”，真机上不生效（用户 IMG_7808：横屏
+    /// 2576×1184 窗口里画面仍是 16:9 等比、左右各约 235px 黑边，
+    /// 即“自动”在横屏没铺满）。现在 VLC 永远只做等比适应，渲染进
+    /// videoHost；铺满 = 把 videoHost 放大成视频比例的“外接框”、超出
+    /// 部分被容器裁掉；拉伸 = videoHost 先等比再按 x/y 分别缩放到满框；
+    /// 适应 = videoHost 等于容器。不再依赖 VLC 的裁剪/比例字符串。
     private func applyVideoRatio() {
-        guard drawableSize.width > 0, drawableSize.height > 0 else {
-            // 还没拿到容器尺寸：先恢复等比，等 layout 回调拿到尺寸再算。
-            setAspectRatio(nil)
-            setCropGeometry(nil)
-            return
-        }
-        // 生效模式：自动在横屏铺满、竖屏适应；铺满/适应/拉伸按字面意思。
-        // 画面比例 / 裁剪都按容器宽高比给：铺满 = 把视频裁成容器比例盖满
-        // 画框（无黑边），拉伸 = 把视频强制拉成容器比例，适应 = 整部完整显示。
+        setCropGeometry(nil)
+        setAspectRatio(nil)
+        guard let container else { return }
+        let box = container.bounds.size
+        guard box.width > 0, box.height > 0 else { return }
+        let host = container.videoHost
+        host.transform = .identity
         let effective: PlayerRatio = {
             switch videoRatio {
             case .auto: return isLandscape ? .fill : .fit
             case .fill, .fit, .stretch: return videoRatio
             }
         }()
-        let aspect = aspectString(for: drawableSize)
+        let video = mediaPlayer.videoSize
+        let known = video.width > 0 && video.height > 0
+        let mid = CGPoint(x: box.width / 2, y: box.height / 2)
         switch effective {
-        case .fill:
-            setCropGeometry(aspect)
-            setAspectRatio(nil)
-        case .fit, .auto:
-            setCropGeometry(nil)
-            setAspectRatio(nil)
-        case .stretch:
-            setCropGeometry(nil)
-            setAspectRatio(aspect)
+        case .fill where known:
+            let scale = max(box.width / video.width, box.height / video.height)
+            let size = CGSize(width: video.width * scale, height: video.height * scale)
+            host.bounds = CGRect(origin: .zero, size: size)
+            host.center = mid
+        case .stretch where known:
+            let scale = min(box.width / video.width, box.height / video.height)
+            let fitSize = CGSize(width: video.width * scale, height: video.height * scale)
+            host.bounds = CGRect(origin: .zero, size: fitSize)
+            host.center = mid
+            host.transform = CGAffineTransform(
+                scaleX: box.width / fitSize.width, y: box.height / fitSize.height)
+        default:
+            // 适应，或还没拿到视频尺寸：先等比铺在容器里，拿到尺寸再重排。
+            host.bounds = CGRect(origin: .zero, size: box)
+            host.center = mid
         }
     }
 
@@ -257,6 +296,12 @@ final class VLCPlayer: NSObject, ObservableObject {
         progress.update(
             currentTime: (seconds.isFinite && seconds >= 0) ? seconds : progress.currentTime,
             duration: newDuration)
+        // 视频尺寸起播后才有、换集换画质会变：变了就按当前比例重排画面。
+        let videoSize = mediaPlayer.videoSize
+        if videoSize != lastVideoSize {
+            lastVideoSize = videoSize
+            applyVideoRatio()
+        }
     }
 
     // MARK: - 画中画
@@ -277,6 +322,11 @@ extension VLCPlayer: VLCMediaPlayerDelegate {
     private func handleStateChange() {
         switch mediaPlayer.state {
         case .playing:
+            // 在后台才起播成功（进后台时还在缓冲）：立刻停住，不在后台出声。
+            if UIApplication.shared.applicationState == .background {
+                mediaPlayer.pause()
+                return
+            }
             isPlaying = true
             isBuffering = false
             errorMessage = nil
@@ -348,10 +398,19 @@ struct VLCDrawableView: UIViewRepresentable {
 
 final class VLCDrawableContainerView: UIView {
     var onLayout: ((CGSize) -> Void)?
+    /// VLC 实际渲染进的视图；它的帧由 VLCPlayer.applyVideoRatio 按比例摆放，
+    /// 超出容器的部分被裁掉（铺满模式）。
+    let videoHost = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
+        clipsToBounds = true
+        // v1.0.12：画面容器不接点按，点按交给 SwiftUI 的点按层。
+        isUserInteractionEnabled = false
+        videoHost.backgroundColor = .black
+        videoHost.isUserInteractionEnabled = false
+        addSubview(videoHost)
     }
 
     required init?(coder: NSCoder) {
