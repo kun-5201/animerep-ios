@@ -1290,3 +1290,77 @@
   对称且纯黑、铺满模式视频贴满四边、屏幕四边无详情页底色；点全屏
   （锁定开着也行）、横屏有画面、点返回回内嵌不断播、翻个面跟物理
   方向翻转、选集面板、比例每档、切集、弹幕、投屏。
+
+## 20. v1.0.10 改版（2026-12-09，用户 08:01 两张截图 + 08:13 直接贴了修复 diff；只做这份 diff）
+
+- 用户真机报（v1.0.9）：①全屏《遮天》第 01 集，画框右边缘停在约
+  x=1120，右边约 76~96px 露出详情页底色；②竖屏详情页，内嵌视频区
+  被顶到 y≈350 才开始，上面空出约 230px 详情页底色。
+- 根因（diff 注释 + 代码核对）：v1.0.9 全屏画框左移约 59pt——中心
+  换算假设宿主坐标系与 .ignoresSafeArea() 之后的坐标系一致，两者
+  实际差了一个安全区；内嵌画框顶到导航栏底下、和 16:9 占位错开。
+  用户直接贴了 v1.0.10 的修复 diff（PlayerView 一段贴到一半截断，
+  后半段按同一设计补全结构）。
+- 修法（只做 diff 里的四处改动，其他一律不动）：
+  - PlayerView：fullscreenSize / fullscreenCenter 两个参数换成
+    hostGlobalOrigin（宿主内容区左上角的窗口坐标）；全屏帧 =
+    Self.currentWindowSize()（当前 key window 的 bounds，找不到
+    key window 时退回 UIScreen.main.bounds）；内嵌仍是内容区宽 ×
+    16:9；新增 originInWindow（全屏贴窗口原点 .zero，内嵌贴
+    hostGlobalOrigin）；body 包一层 GeometryReader，用播放器自己
+    的 local.frame(in: .global).origin 把窗口坐标换算成本地坐标算
+    center，没有窗口原点时退回旧行为（贴本地顶部、水平居中）；
+    contentShape + onTapGesture 移到 .position 之前（v1.0.9 的
+    contentShape 挂在 .position 之后，等于整页都是播放器的点按区，
+    会吃掉详情页下面的点按）。`.onAppear` / `.onChange` 等修饰符
+    照 v1.0.9 原样接在 GeometryReader 后面，里面逻辑一律不动。
+  - DetailView：删掉按 UIScreen 算 fullscreenSize /
+    fullscreenCenter 的整段，只留
+    `globalOrigin = screen.frame(in: .global).origin`，PlayerView
+    调用改传 hostGlobalOrigin。
+  - MineView：fullScreenCover 里的 GeometryReader 同样删掉
+    fullscreenSize / fullscreenCenter 的计算与传参。
+  - OrientationLock：① iOS 16 起 `UIDevice.setValue(_, forKey:
+    "orientation")` 不再可靠触发旋转，改成先让整条 VC 链
+    setNeedsUpdateOfSupportedInterfaceOrientations，再用
+    UIWindowScene.requestGeometryUpdate(.iOS(interfaceOrientations:))
+    请求转方向；② 设备方向与界面方向的横屏是反的：设备
+    landscapeLeft = 界面 landscapeRight、设备 landscapeRight =
+    界面 landscapeLeft（v1.0.9 按同名对应，横着拿进全屏或翻面时
+    画面是倒的），按 landscapeTarget() 改。
+- 真转方向的总体做法、选集面板（FullScreenPartSelector 半屏覆盖）、
+  比例四档（自动/铺满/适应/拉伸）、v1.0.7 的图片缓存与进度作用域、
+  内嵌播放器、首页轮播、历史、登录、搜索一律没动。
+
+### 20.1 构建记录（v1.0.10，2026-12-09）
+
+- Actions run 48194460781（commit 7e42b8a2），9 步全绿一次成功
+  （XcodeGen、pod install 装 MobileVLCKit 3.7.5、加密自测、archive、
+  verify、打包、上传），无构建失败。
+- 交付物 v1.0.10（build 11）：IPA 42,735,453 B，SHA256
+  `289219cc19fb0900b0974c004a30dad20c97818caf87abf18910c73198fad253`，
+  包名 com.kun5201.animerep，显示名 limi，1.0.10 build 11，
+  iOS 16.2+，arm64，未签名；MobileVLCKit.framework 已嵌进包里。
+- 独立验包（下载 CI artifact 核对）：Info.plist 的 bundle、显示名 limi、
+  版本、build、最低 iOS 全对；bundle 内含 carousel1–4.mp4、
+  feedback-qq-group.jpg，无 player.html；二进制含兜底 host
+  `bkbfdm.cenmo.fun`、VLCMediaPlayer、OrientationLock、
+  hostGlobalOrigin、requestGeometryUpdate、
+  setNeedsUpdateOfSupportedInterfaceOrientations、isKeyWindow；无
+  workers.dev/limi-auth/cloudflare/WebPlayerView/player.html、
+  fullscreenSize、fullscreenCenter、fullscreenRotationDegrees；
+  旧 KVO setValue(forKey: "orientation") 已清零；图标仍是白底 AN6
+  定稿（与 icon-120 平均差 0.58，四角纯白）；CI 加密自测通过。
+  注：`currentWindowSize` 字面量在二进制里搜不到——它是小 static
+  func，被编译器内联掉了；key window 取尺寸的逻辑由 isKeyWindow
+  字面量 + 代码复核证实。
+- 交付卡点（与 v1.0.4–v1.0.9 同）：IPA 42.7MB 超过 GitHub API 能进仓库的
+  上限（422），Release 附件也发不出去；IPA 在本地
+  dist/animerep.ipa，SHA256 已验，等主助手发下载链接。
+- 待真机验证（均未验证，只做了静态核对 + CI）：全屏视频贴满四边、
+  左右零黑边（适应模式左右黑边对称且纯黑）；内嵌视频区回到页面顶部
+  与占位重合、不再空出 230px；横着拿进全屏画面方向对、翻面跟着翻
+  （不再倒过来）；点全屏（锁定开着也行）、横屏有画面、点返回回内嵌
+  不断播；详情页下面的点按（剧集方块、简介/评论 tab、反馈/下载/
+  收藏/分享）不再被播放器点按区吃掉；选集面板、比例每档、切集、
+  弹幕、投屏。
