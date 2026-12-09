@@ -1504,7 +1504,14 @@
   响应；拖动时 barsVisible = true 并重置 3.5 秒藏条计时；进度条
   SeekSlider、选集面板、控制条按钮在点按层上面，优先响应，不受影
   响。用现成的 player.seek(to:) 与 progress 的 currentTime /
-  duration，没新造 seek 接口。其他地方的玻璃
+  duration，没新造 seek 接口。
+- 图标换新（用户 2026-12-09 09:23 发图，定换成这张，一起进
+  v1.0.14）：深底（近黑深蓝紫）+ 白色细体 limi + 两个 i 上粉色圆
+  点；白底彩色涂鸦 AN6 版（2026-12-08 14:15 定稿）作废。以用户发
+  的 1024×1024 图为源，LANCZOS 重生成 AppIcon.appiconset 全套
+  13 个尺寸（20/29/40/58/60/76/80/87/120/152/167/180/1024），
+  Contents.json 不动；源图备份在 icon-drafts/limi-dark-v1014.jpg
+  （附 limi-dark-v1014.txt 注明）。Info.plist 图标配置不变。其他地方的玻璃
   效果（锁图标、投屏/分享/更多、弹幕 pill、选集面板等）全部保留，
   一点没动。
 - 用户 09:12 再提：返回键要跟标题“吞噬星空”平行、垂直居中对齐。
