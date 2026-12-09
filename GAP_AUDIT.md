@@ -1534,3 +1534,48 @@
   左侧（返回键 + 标题）与底栏左右对齐；返回键箭头与标题字形同高
   且垂直中心对齐；全屏横滑快进/快退有时间提示、松手才跳，轻点仍
   切换控制条、竖滑无反应、锁屏态不响应滑动。
+
+### 24.1 构建记录（v1.0.14，2026-12-09）
+- Actions run 48204670202（commit 8d018b4f），9 步全绿一次成功
+  （XcodeGen、pod install 装 MobileVLCKit 3.7.5、加密自测、archive、
+  verify、打包、上传），无构建失败。注：中途用户三次追加要求（返
+  回键 28×28/13pt → 12pt 与标题同高 → 图标换新），旧 commit 的
+  run（fdee889d、7321be2c、cd8dc54b、1b42c98）全部作废，只用最新
+  commit 8d018b4f 的 run 验包。
+- 交付物 v1.0.14（build 13）：IPA 41,994,013 B，SHA256
+  `429ec9f093977ef0cb1926cb3431e36976ccfb23857294c960ae69e3d41e7ea2`，
+  包名 com.kun5201.animerep，显示名 limi，1.0.14 build 13，
+  iOS 16.2+，arm64，未签名；MobileVLCKit.framework 已嵌进包里。
+  比 v1.0.13 小 741,826 B——新深底图标是平色大面积，比彩色涂鸦
+  AN6 压得小。
+- 独立验包（下载 CI artifact 核对）：Info.plist 的 bundle、显示名 limi、
+  版本、build、最低 iOS 全对；bundle 内含 carousel1–4.mp4、
+  feedback-qq-group.jpg，无 player.html；二进制含兜底 host
+  `bkbfdm.cenmo.fun`、VLCMediaPlayer、OrientationLock、
+  hostGlobalOrigin、requestGeometryUpdate、videoHost、seekPreview、
+  DragGesture；无 workers.dev/limi-auth/cloudflare/WebPlayerView/
+  player.html、fullscreenSize、fullscreenCenter、videoCropGeometry /
+  videoAspectRatio 字面量；旧 KVO setValue(forKey: "orientation")
+  已清零。图标已验：CgBI 解码包里的 AppIcon60x60@2x.png（120×120，
+  CgBI 的 IDAT 是 raw deflate、无 zlib 头），四角深底 (14,12,23) /
+  (25,15,39)，粉点 28 像素、白字 140 像素，与新 icon-120 平均差
+  0.0（像素级一致），与旧 AN6 白底平均差 189.37（完全不同）；
+  CI 加密自测通过。
+- 交付卡点（与 v1.0.4–v1.0.13 同）：IPA 42MB 超过 GitHub API 能进仓库的
+  上限（422）；Release 附件也发不出去；IPA 在本地
+  dist/animerep.ipa，SHA256 已验。另注意：/tmp 只有 512MB tmpfs，
+  本次解包中途报磁盘满，改到 workspace 下的 verify-tmp 解包验完
+  已删。
+- 用户 2026-12-09 09:27 定长期交付规则（另一聊天）：以后新做的软
+  件、更新了的软件，全部走全能签源链接（kun-5201/kun-appstore），
+  不再单独发 IPA；做完传 Drive + 改 appstore.json 更新源，只告诉
+  用户更新了、去全能签刷新源就能下。09:28 又定：源里只显示最新版，
+  更新时原地替换条目，不保留旧版、不列历史版本。v1.0.14 出包后源
+  要同步换图标、版本号、下载链接和大小（源里还是 v1.0.13 + AN6
+  白底图标）。
+- 待真机验证（均未验证，只做了静态核对 + CI）：3.5 秒后返回键跟控制
+  条一起藏掉、画面上只剩视频；点画面返回键跟着出来；锁屏态只留锁
+  图标；点返回回内嵌不断播；顶栏左侧（返回键 + 标题）与底栏左右对
+  齐；返回键箭头与标题字形同高且垂直中心对齐；全屏横滑快进/快退有
+  时间提示、松手才跳，轻点仍切换控制条、竖滑无反应、锁屏态不响应
+  滑动；新深底图标在桌面上显示正常。
