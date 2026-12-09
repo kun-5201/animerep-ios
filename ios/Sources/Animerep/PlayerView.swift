@@ -498,31 +498,6 @@ struct PlayerView: View {
             } else {
                 portraitControls
             }
-            // 全屏返回键：常驻在最上层，不随控制条自动隐藏（控制条 3.5 秒
-            // 藏掉后用户还要能点返回；v1.0.5 它藏在自动隐藏的顶栏里，
-            // 藏掉就点不到了）。44×44 玻璃圆底，点按区够大；放在 tap 手势
-            // 容器里面，按钮优先于手势，不会被视频层/弹幕层盖住。
-            // 横屏安全区：灵动岛一侧留边，别顶到岛下面。
-            if isFullscreen {
-                VStack {
-                    HStack {
-                        Button {
-                            onClose?()
-                        } label: {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 20, weight: .semibold))
-                                .foregroundColor(.white)
-                                .frame(width: 44, height: 44)
-                                .background(Color.black.opacity(0.45), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        Spacer()
-                    }
-                    .padding(.leading, max(12, safeAreaInsets.leading))
-                    .padding(.top, max(12, safeAreaInsets.top))
-                    Spacer()
-                }
-            }
             // 提示 toast：画面底部（全屏时留出底部控制条的高度），不挡手势。
             if let toast = session.toastMessage {
                 VStack {
@@ -677,10 +652,21 @@ struct PlayerView: View {
     private var landscapeControls: some View {
         ZStack {
             if barsVisible, !locked {
-                // 顶部栏。返回键不在这里：它是常驻覆盖层（playerArea 末尾），
-                // 不随控制条自动隐藏；这里左端空出它的位置。
+                // 顶部栏：返回键在左端，随控制条一起显隐（v1.0.14：常驻
+                // 覆盖层已删，改回跟原版一样藏在顶栏里；3.5 秒藏条时它
+                // 跟着藏，点画面叫出控制条时它跟着出来）。
                 VStack {
                     HStack(spacing: 4) {
+                        Button {
+                            onClose?()
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundColor(.white)
+                                .frame(width: 44, height: 44)
+                                .background(Color.black.opacity(0.45), in: Circle())
+                        }
+                        .buttonStyle(.plain)
                         Text("\(session.video.name) - \(session.currentPart)")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundColor(.white)
@@ -709,7 +695,7 @@ struct PlayerView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    .padding(.leading, max(54, safeAreaInsets.leading + 42))
+                    .padding(.leading, max(10, safeAreaInsets.leading))
                     .padding(.trailing, max(10, safeAreaInsets.trailing))
                     .padding(.top, max(8, safeAreaInsets.top))
                     .background(
