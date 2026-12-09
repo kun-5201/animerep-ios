@@ -328,6 +328,10 @@ struct PlayerView: View {
     @State private var hideBarsTask: Task<Void, Never>?
     @State private var locked = false
     @State private var openPanel: PlayerPanel?
+    /// 全屏横滑 seek：拖动中的目标时间（秒），nil = 没在拖；
+    /// seekStartTime 是拖动开始时的当前时间（拖动量从它起算）。
+    @State private var seekPreview: Double?
+    @State private var seekStartTime: Double = 0
     /// 全屏选集分段 tab（集数超 50 时）：当前分段下标；打开面板时定位到
     /// 当前集所在分段，点 tab 切换分段（原版 VerticalTabs）。
     @State private var partSegment = 0
@@ -482,9 +486,18 @@ struct PlayerView: View {
             }
             // 点按层：盖在画面/弹幕上面、控制层下面。点空白处切换控制条显隐
             //（控制条上的按钮在它上面，优先响应）。
+            // v1.0.14：上面再挂一个横滑 seek 手势（与点按共存）：轻点仍切换
+            // 控制条显隐，滑动 10pt 以上才算拖动；只认横向，竖滑不管。
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture { handlePlayerTap() }
+                .gesture(
+                    DragGesture(minimumDistance: 10)
+                        .onChanged { value in
+                            handleSeekDragChanged(value, width: containerWidth)
+                        }
+                        .onEnded { _ in handleSeekDragEnded() }
+                )
             if !session.hasStarted {
                 idleCover
             } else if session.isResolving {
@@ -509,6 +522,25 @@ struct PlayerView: View {
                         .padding(.vertical, 10)
                         .background(Color.black.opacity(0.8), in: Capsule())
                         .padding(.bottom, isLandscape ? 96 : 24)
+                }
+                .allowsHitTesting(false)
+            }
+            // 横滑 seek 提示：拖动时居中显示目标时间 + 变化量，松手才 seek；
+            // 不挡手势。
+            if let seekPreview {
+                VStack {
+                    Spacer()
+                    HStack(spacing: 10) {
+                        Text(seekDeltaText(target: seekPreview))
+                            .foregroundColor(AnimerepTokens.accent)
+                        Text("\(formatPlayerTime(seekPreview)) / \(formatPlayerTime(player.progress.duration))")
+                    }
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
+                    .background(Color.black.opacity(0.8), in: Capsule())
+                    Spacer()
                 }
                 .allowsHitTesting(false)
             }
@@ -582,6 +614,38 @@ struct PlayerView: View {
                 hideBarsTask?.cancel()
             }
         }
+    }
+
+    /// 全屏横滑 seek（v1.0.14）：只在全屏、已起播、未锁定时生效；内嵌
+    /// 不动。横向划满一屏 = 整个视频时长（按比例换算，短视频不会一下
+    /// 划过头）；拖动中只更新提示、不 seek，松手才跳到目标时间。
+    private func handleSeekDragChanged(_ value: DragGesture.Value, width: CGFloat) {
+        guard isFullscreen, session.hasStarted, !locked,
+              player.progress.duration > 0, width > 0 else { return }
+        // 只认横向：竖向滑动不做任何事（不做亮度/音量）。
+        guard abs(value.translation.width) > abs(value.translation.height) else { return }
+        if seekPreview == nil {
+            seekStartTime = player.progress.currentTime
+            barsVisible = true
+        }
+        let duration = player.progress.duration
+        let delta = Double(value.translation.width / width) * duration
+        seekPreview = min(max(seekStartTime + delta, 0), duration)
+        resetHideBarsTimer()
+    }
+
+    private func handleSeekDragEnded() {
+        guard let target = seekPreview else { return }
+        seekPreview = nil
+        player.seek(to: target)
+        resetHideBarsTimer()
+    }
+
+    /// 横滑 seek 提示里的变化量，如 +00:15 / -00:10。
+    private func seekDeltaText(target: Double) -> String {
+        let delta = target - seekStartTime
+        let sign = delta >= 0 ? "+" : "-"
+        return "\(sign)\(formatPlayerTime(abs(delta)))"
     }
 
     // MARK: - 竖屏迷你控制层
