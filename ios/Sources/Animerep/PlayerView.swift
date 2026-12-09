@@ -302,10 +302,12 @@ struct PlayerView: View {
     /// 给的是安全区尺寸，横屏灵动岛一侧约 59pt），全屏帧不能直接用它
     /// （v1.0.8 真机：画框短了一截、右边漏出详情页底色）。
     let screenSize: CGSize
-    /// 全屏帧与中心（详情页 / MineView 按真窗口尺寸算好传进来；
-    /// 不传时退回 screenSize 长边 × 短边、中心取 screenSize 中心）。
-    let fullscreenSize: CGSize?
-    let fullscreenCenter: CGPoint?
+    /// 内嵌时宿主内容区左上角的窗口坐标（详情页 GeometryReader 的
+    /// frame(in: .global).origin）。v1.0.10：播放器帧一律按窗口坐标算，
+    /// 再用播放器自己的 global 原点换算成本地坐标——不再依赖宿主坐标系
+    /// 与 .ignoresSafeArea() 之后的坐标系一致（v1.0.9 两者差了安全区：
+    /// 全屏画框左移约 59pt，内嵌画框顶到导航栏底下、和占位错开）。
+    let hostGlobalOrigin: CGPoint?
     /// 父级 GeometryReader 的安全区（横屏时灵动岛一侧、Home Indicator 一侧），
     /// 全屏控制层按它留边；内嵌时不用。
     let safeAreaInsets: EdgeInsets
@@ -340,8 +342,7 @@ struct PlayerView: View {
         session: PlayerSession,
         isFullscreen: Bool,
         screenSize: CGSize,
-        fullscreenSize: CGSize? = nil,
-        fullscreenCenter: CGPoint? = nil,
+        hostGlobalOrigin: CGPoint? = nil,
         safeAreaInsets: EdgeInsets = EdgeInsets(),
         initialPlay: (group: PlayGroup, part: String, startTime: Double)? = nil,
         stopOnDisappear: Bool = false,
@@ -353,8 +354,7 @@ struct PlayerView: View {
         self._player = ObservedObject(wrappedValue: session.player)
         self.isFullscreen = isFullscreen
         self.screenSize = screenSize
-        self.fullscreenSize = fullscreenSize
-        self.fullscreenCenter = fullscreenCenter
+        self.hostGlobalOrigin = hostGlobalOrigin
         self.safeAreaInsets = safeAreaInsets
         self.initialPlay = initialPlay
         self.stopOnDisappear = stopOnDisappear
@@ -365,32 +365,52 @@ struct PlayerView: View {
 
     /// 横屏 = 全屏（真转方向后，全屏时界面就是横屏）。
     private var isLandscape: Bool { isFullscreen }
-    /// 全屏帧：传进来的真窗口尺寸（长边 × 短边），直接盖满屏幕；
-    /// 不传时退回 screenSize；内嵌：宽度 × 16:9。
-    /// v1.0.9：不许直接用 screenSize 当全屏帧——它是安全区尺寸，
-    /// 横屏会短一截、右边漏出详情页底色（v1.0.8 真机）。
+    /// 播放器帧尺寸：全屏 = 当前真窗口尺寸（转方向后就是横屏窗口，
+    /// 转之前那一瞬间是竖屏窗口——照样盖满，不会漏底色）；
+    /// 内嵌 = 内容区宽 × 16:9。
     private var frameSize: CGSize {
-        if isFullscreen {
-            if let fullscreenSize { return fullscreenSize }
-            return screenSize
-        }
+        if isFullscreen { return Self.currentWindowSize() }
         return CGSize(width: screenSize.width, height: screenSize.width * 9 / 16)
     }
-    /// 中心：全屏时窗口中心（调用方换算到本视图坐标系）；内嵌时页面顶部。
-    private var center: CGPoint {
-        if isFullscreen {
-            if let fullscreenCenter { return fullscreenCenter }
-            return CGPoint(x: screenSize.width / 2, y: screenSize.height / 2)
+    /// 播放器帧左上角的窗口坐标：全屏贴窗口原点；内嵌贴宿主内容区顶部
+    ///（与详情页 ScrollView 顶部的 16:9 占位重合）。
+    private var originInWindow: CGPoint? {
+        if isFullscreen { return .zero }
+        return hostGlobalOrigin
+    }
+
+    /// 当前 key window 的尺寸（全屏帧唯一来源）。
+    static func currentWindowSize() -> CGSize {
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+        if let key = windows.first(where: { $0.isKeyWindow }) ?? windows.first {
+            return key.bounds.size
         }
-        return CGPoint(x: screenSize.width / 2, y: screenSize.width * 9 / 32)
+        return UIScreen.main.bounds.size
     }
 
     var body: some View {
-        playerArea(containerWidth: frameSize.width)
-            .frame(width: frameSize.width, height: frameSize.height)
-            .position(x: center.x, y: center.y)
-            .contentShape(Rectangle())
-            .onTapGesture { handlePlayerTap() }
+        GeometryReader { local in
+            let size = frameSize
+            let localOrigin = local.frame(in: .global).origin
+            // 窗口坐标 → 本地坐标；没有窗口原点（内嵌且宿主没传）时
+            // 退回旧行为：贴本地顶部、水平居中。
+            let center: CGPoint = {
+                if let o = originInWindow {
+                    return CGPoint(x: o.x + size.width / 2 - localOrigin.x,
+                                   y: o.y + size.height / 2 - localOrigin.y)
+                }
+                return CGPoint(x: local.size.width / 2, y: size.height / 2)
+            }()
+            playerArea(containerWidth: size.width)
+                .frame(width: size.width, height: size.height)
+                // 点按区只限画框本身（v1.0.9 的 contentShape 挂在 .position
+                // 之后，等于整页都是播放器的点按区，会吃掉详情页下面的点按）。
+                .contentShape(Rectangle())
+                .onTapGesture { handlePlayerTap() }
+                .position(x: center.x, y: center.y)
+        }
             .onAppear {
                 applyVideoRatio()
                 if let initialPlay, !session.hasStarted {

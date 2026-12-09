@@ -127,23 +127,11 @@ struct MineView: View {
             .fullScreenCover(item: $playDownloadItem) { item in
                 if let session = downloadSession {
                     GeometryReader { proxy in
-                        // v1.0.9：全屏帧按真窗口尺寸算，与详情页同法（这里
-                        // GeometryReader 虽挂了 ignoresSafeArea，但不依赖它，
-                        // 显式传窗口尺寸最稳；中心用实测的 global 原点换算）。
-                        let windowBounds = UIScreen.main.bounds.size
-                        let fullscreenSize = CGSize(
-                            width: max(windowBounds.width, windowBounds.height),
-                            height: min(windowBounds.width, windowBounds.height))
-                        let globalOrigin = proxy.frame(in: .global).origin
-                        let fullscreenCenter = CGPoint(
-                            x: fullscreenSize.width / 2 - globalOrigin.x,
-                            y: fullscreenSize.height / 2 - globalOrigin.y)
+                        // v1.0.10：全屏帧由 PlayerView 按当前真窗口自己算。
                         PlayerView(
                             session: session,
                             isFullscreen: true,
                             screenSize: proxy.size,
-                            fullscreenSize: fullscreenSize,
-                            fullscreenCenter: fullscreenCenter,
                             safeAreaInsets: proxy.safeAreaInsets,
                             initialPlay: (group: item.group, part: item.part, startTime: 0),
                             stopOnDisappear: true,
