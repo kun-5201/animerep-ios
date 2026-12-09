@@ -1425,3 +1425,41 @@
   播放不受影响。
 
 ### 23.1 构建记录（v1.0.13，2026-12-09）
+- Actions run 48198656320（commit 032ade7c），9 步全绿一次成功
+  （XcodeGen、pod install 装 MobileVLCKit 3.7.5、加密自测、archive、
+  verify、打包、上传），无构建失败。
+- 交付物 v1.0.13（build 12）：IPA 42,735,839 B，SHA256
+  `3499bd0bba2c901dea8d8a0b61b84a8b03fe25af845c9bc18a97c992c4155995`，
+  包名 com.kun5201.animerep，显示名 limi，1.0.13 build 12，
+  iOS 16.2+，arm64，未签名；MobileVLCKit.framework 已嵌进包里。
+- 独立验包（下载 CI artifact 核对）：Info.plist 的 bundle、显示名 limi、
+  版本、build、最低 iOS 全对；bundle 内含 carousel1–4.mp4、
+  feedback-qq-group.jpg，无 player.html；二进制含兜底 host
+  `bkbfdm.cenmo.fun`、VLCMediaPlayer、OrientationLock、
+  hostGlobalOrigin、requestGeometryUpdate、
+  setNeedsUpdateOfSupportedInterfaceOrientations、isKeyWindow、
+  videoHost、`UIApplicationDidEnterBackgroundNotification`；无
+  workers.dev/limi-auth/cloudflare/WebPlayerView/player.html、
+  fullscreenSize、fullscreenCenter、fullscreenRotationDegrees、
+  videoCropGeometry / videoAspectRatio 字面量；旧 KVO
+  setValue(forKey: "orientation") 已清零（只剩 OrientationLock.swift
+  注释里提了一句为什么删掉它，其余 setValue 都是 URLRequest 的
+  forHTTPHeaderField）；图标仍是白底 AN6 定稿（CgBI 解码后与
+  icon-120 平均差 0.0，四角纯白）；CI 加密自测通过。
+  注：`currentWindowSize` 字面量在二进制里搜不到——它是小 static
+  func，被编译器内联掉了；key window 取尺寸的逻辑由 isKeyWindow
+  字面量 + 代码复核证实（与 v1.0.10 同）。`didEnterBackgroundNotification`
+  字面量也搜不到——它是 UIKit 常量
+  UIApplicationDidEnterBackgroundNotification 的 Swift 访问器，运行时
+  从 UIKit 解析，二进制里该常量出现 2 次，证实 observer 已接上。
+- 交付卡点（与 v1.0.4–v1.0.12 同）：IPA 42.7MB 超过 GitHub API 能进仓库的
+  上限（422；本次 push_all 也因此失败，改走 targeted push 只推 4 个
+  改动文件）；Release 附件也发不出去；IPA 在本地
+  dist/animerep.ipa，SHA256 已验，等主助手发下载链接。
+- 待真机验证（均未验证，只做了静态核对 + CI）：自动横屏铺满（左右零
+  黑边）、适应左右黑边对称且纯黑、铺满裁切盖满、拉伸满框、换集/换画质
+  后比例重排；全屏/内嵌点画面控制条出得来藏得掉，控制条按钮与选集面
+  板点按不受影响；上滑回桌面/切 App/锁屏三种回后台都停，回前台不自
+  动续播、点播放继续；v1.0.10 的待验项仍有效（全屏贴满四边、内嵌回
+  到页面顶部、横着拿进全屏方向对、翻面跟着翻、详情页下面的点按不被
+  吃掉、选集面板、比例每档、切集、弹幕、投屏）。
