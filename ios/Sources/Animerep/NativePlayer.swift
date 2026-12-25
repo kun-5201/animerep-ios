@@ -85,13 +85,17 @@ struct SeekSlider: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let width = max(geometry.size.width, 1)
-            let duration = progress.duration
-            let displayTime = isScrubbing ? scrubValue : progress.currentTime
-            let playedFraction = duration > 1
-                ? min(max(displayTime / duration, 0), 1) : 0
-            let bufferedFraction = duration > 1
-                ? min(max(progress.bufferedEnd / duration, playedFraction), 1) : 0
+            // 显式 CGFloat：Double/CGFloat 混算会拖慢类型检查。
+            let width: CGFloat = max(geometry.size.width, 1)
+            let duration: Double = progress.duration
+            let displayTime: Double = isScrubbing ? scrubValue : progress.currentTime
+            let playedFraction: CGFloat = duration > 1
+                ? CGFloat(min(max(displayTime / duration, 0), 1)) : 0
+            let bufferedFraction: CGFloat = duration > 1
+                ? CGFloat(min(max(progress.bufferedEnd / duration,
+                                  Double(playedFraction)), 1)) : 0
+            let thumbOffset: CGFloat = min(max(width * playedFraction - 8, 0),
+                                           width - 16)
             ZStack(alignment: .leading) {
                 // 未缓存段（底轨）。
                 Capsule()
@@ -110,7 +114,7 @@ struct SeekSlider: View {
                     .fill(Color.white)
                     .frame(width: 16, height: 16)
                     .shadow(color: Color.black.opacity(0.35), radius: 2, y: 1)
-                    .offset(x: min(max(width * playedFraction - 8, 0), width - 16))
+                    .offset(x: thumbOffset)
             }
             .frame(width: width, height: 28)
             .contentShape(Rectangle())

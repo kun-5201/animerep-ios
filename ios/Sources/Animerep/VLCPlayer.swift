@@ -774,7 +774,11 @@ final class VLCPlayer: NSObject, ObservableObject {
            !isPaused, errorMessage == nil,
            Date().timeIntervalSince(lastBufferLogDate) >= 5 {
             lastBufferLogDate = Date()
-            AppLog.log("[vlc] buffer-est ahead=\(String(format: "%.1f", max(0, bufferedEndEstimate - referencePosition)))s readBytes=\(stats.readBytes) demuxReadBytes=\(stats.demuxReadBytes) inputBitrate=\(String(format: "%.0f", Double(stats.inputBitrate))) demuxBitrate=\(String(format: "%.0f", Double(stats.demuxBitrate))) bps=\(contentBytesPerSecond.map { String(format: "%.0f", $0) } ?? "nil") state=\(state.rawValue) t=\(String(format: "%.1f", referencePosition)) ctx=\(loadContext)")
+            let aheadText = String(
+                format: "%.1f", max(0, bufferedEndEstimate - referencePosition))
+            let bpsText = contentBytesPerSecond
+                .map { String(format: "%.0f", $0) } ?? "nil"
+            AppLog.log("[vlc] buffer-est ahead=\(aheadText)s readBytes=\(stats.readBytes) demuxReadBytes=\(stats.demuxReadBytes) inputBitrate=\(String(format: "%.0f", Double(stats.inputBitrate))) demuxBitrate=\(String(format: "%.0f", Double(stats.demuxBitrate))) bps=\(bpsText) state=\(state.rawValue) t=\(String(format: "%.1f", referencePosition)) ctx=\(loadContext)")
         }
     }
 
