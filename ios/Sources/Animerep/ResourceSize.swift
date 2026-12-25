@@ -385,7 +385,7 @@ enum ResourceSize {
     }
 
     /// 单个远程文件大小：HEAD 的 Content-Length，没有就 Range 探总长。
-    private static func remoteFileSize(url: URL) async -> Int64? {
+    private static func remoteFileSize(url: URL, headers: [String: String] = [:]) async -> Int64? {
         if let head = await headResponse(url: url, headers: headers),
            head.statusCode == 200, head.expectedContentLength > 0 {
             return head.expectedContentLength
