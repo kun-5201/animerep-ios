@@ -1591,7 +1591,7 @@ final class PlayerSession: ObservableObject {
     ///   动漫回落（手动档先回原档）。
     /// - 全程停滞：播起来后进度停滞满 15 秒（4K 20 秒）且非
     ///   暂停/后台 → 记 stall 日志 + 横幅提示；停滞满 30 秒
-    ///   （4K 40 秒）重新提示；不自动切线（手动选线口径）。
+    ///   （4K 40 秒）判死回落换线保进度（v1.0.46，旧版只提示）。
     ///   手动线起播就死（推进 <3 秒）走判死回原线。
     /// - 成功清 prev（M3）：进度越过起点 +3 秒证明新线能播，
     ///   清 previousManualOption/Anime，之后死不再回旧线。
@@ -1671,13 +1671,22 @@ final class PlayerSession: ObservableObject {
                     self.stallMessage = "播放卡住了，可在选线里换条线路"
                     AppLog.log("[player] stall warn part=\(part) source=\(self.juziCurrentSource ?? self.selectedQuality?.routeName ?? "-") t=\(String(format: "%.1f", now)) stalled=\(Int(stalled))s is4K=\(is4K)")
                 }
-                // 停滞持续：每 stallFallbackAfter 重新提示一次。
-                // 手动线“死”回原线走起播判死/报错路径（prev 在
-                // 成功推进 +3 秒后已清，M3，不再回旧线）。
+                // 停滞超时回落（v1.0.46）：旧版只每 30/40 秒重新
+                // 提示一次、永远不换线——缓冲 99%/已缓存 14 秒
+                // 卡住不动就是这么挂着的（2026-12-26《火旺》）。
+                // VLC 层 buffer-kick 踢不活、停滞满 stallFallbackAfter
+                // 就判死回落：直连换线、动漫回落非 4K 能播线，
+                // 都保进度（effectivePosition）。回落后新监控接管，
+                // 本监控退出防重复触发。
                 if advanced >= 3, stalled >= stallFallbackAfter {
-                    AppLog.log("[player] stall persist part=\(part) t=\(String(format: "%.1f", now)) stalled=\(Int(stalled))s")
-                    lastAdvance = Date()
-                    stallWarned = false
+                    AppLog.log("[player] stall persist-fallback part=\(part) t=\(String(format: "%.1f", now)) stalled=\(Int(stalled))s pos=\(String(format: "%.1f", self.player.effectivePosition))")
+                    self.stallMessage = "当前线路卡住了，正在切换…"
+                    if self.isDirectMode {
+                        await self.retryDirectLine()
+                    } else {
+                        self.handlePlaybackError()
+                    }
+                    return
                 }
             }
         }

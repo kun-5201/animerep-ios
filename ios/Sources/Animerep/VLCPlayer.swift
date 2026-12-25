@@ -154,6 +154,11 @@ final class VLCPlayer: NSObject, ObservableObject {
     /// 进度最后一次真推进的时刻（停滞缓冲判定用）。
     private var lastAdvanceDate = Date()
     private var lastAdvancePosition: Double = 0
+    // 缓冲卡住自恢复（v1.0.46）：已缓存够了却不续播时踢醒
+    // libvlc（play() 非切换语义）；节流 6 秒、每段停滞最多 3 次，
+    // 进度真推进就清零。踢不活由 PlayerView 停滞监控超时回落。
+    private var lastBufferKickDate = Date.distantPast
+    private var bufferKickCount = 0
 
     /// 当前倍速（0.5–2.0）。play 时按它起播；暂停时只记下来。
     var playbackSpeed: Double = 1.0
@@ -279,6 +284,8 @@ final class VLCPlayer: NSObject, ObservableObject {
         maxPositionSinceLoad = clampedStart
         lastAdvanceDate = Date()
         lastAdvancePosition = clampedStart
+        bufferKickCount = 0
+        lastBufferKickDate = Date.distantPast
         // 新媒体：seek 防抖与缓存估算锚点重置（字节率是上一条线
         // 的，不带过来；锚点 readBytes 等新媒体首个轮询再定）。
         lastSeekTarget = nil
@@ -649,6 +656,7 @@ final class VLCPlayer: NSObject, ObservableObject {
             if seconds > lastAdvancePosition + 0.1 {
                 lastAdvancePosition = seconds
                 lastAdvanceDate = Date()
+                bufferKickCount = 0
             } else if seconds < lastAdvancePosition - 2 {
                 // seek/缓冲重置让 time 掉回去：推进基准跟着掉，
                 // 但 lastAdvanceDate 不刷新，停滞判定照常计时。
@@ -673,11 +681,28 @@ final class VLCPlayer: NSObject, ObservableObject {
             && (state == .opening || state == .buffering || stalled
                 || !hasPlayedCurrentMedia)
         let ahead = max(0, bufferedEndEstimate - referencePosition)
-        // 百分比是估算：已缓存秒数 ÷ network-caching 目标 6 秒，
-        // 封顶 99（真播起来才消失）；字节率还没实测出来时 nil，
-        // 界面只显示已缓存秒数/“缓冲中…”，不编百分比。
-        let percent: Double? = (buffering && contentBytesPerSecond != nil)
-            ? min(99, ahead / 6 * 100) : nil
+        // 百分比是估算：已缓存秒数 ÷ network-caching 目标 6 秒。
+        // v1.0.46：ahead 已达目标还卡着时不再封顶显示 99%——
+        // 估算 ahead 本就可能虚高（字节率低估），99% 挂着不动
+        // 正是用户截图的样子；此时 percent=nil，界面只显示
+        // “缓冲中… 已缓存约 N 秒”，同时下面踢醒恢复。
+        let percent: Double? = (buffering && contentBytesPerSecond != nil
+            && ahead < 6) ? ahead / 6 * 100 : nil
+        // 缓冲自恢复：起播后进度停滞 >=5 秒、估算已缓存 >=3 秒
+        // 却不续播（libvlc buffering 状态不回 playing 的典型卡法，
+        // 2026-12-26《火旺》99%/已缓存 14 秒截图），主动 play()
+        // 踢醒；每 6 秒最多一次、每段停滞最多 3 次，踢不活交给
+        // PlayerView 停滞监控 30/40 秒超时回落换线。
+        let stallSeconds = Date().timeIntervalSince(lastAdvanceDate)
+        if buffering, hasPlayedCurrentMedia, stallSeconds >= 5,
+           ahead >= 3, bufferKickCount < 3,
+           Date().timeIntervalSince(lastBufferKickDate) >= 6 {
+            lastBufferKickDate = Date()
+            bufferKickCount += 1
+            AppLog.log("[vlc] buffer-kick #\(bufferKickCount) stall=\(String(format: "%.1f", stallSeconds))s ahead=\(String(format: "%.1f", ahead))s state=\(state.rawValue) t=\(String(format: "%.1f", referencePosition)) ctx=\(loadContext)")
+            mediaPlayer.play()
+            mediaPlayer.rate = Float(playbackSpeed)
+        }
         // 只写进度对象（带变化阈值）：进度条/时间/缓冲提示才订阅它，
         // PlayerView 全页不再跟着每 0.5 秒重算。
         progress.update(

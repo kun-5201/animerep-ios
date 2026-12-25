@@ -15,8 +15,8 @@ settings:
     # scripts/bump-version.py——MARKETING_VERSION patch +1，
     # CURRENT_PROJECT_VERSION +1，两者同步走；appstore.json 里 limi 的
     # version 也改成同一版本号（gh_store.py push 开头会校验）。
-    MARKETING_VERSION: "1.0.45"
-    CURRENT_PROJECT_VERSION: "47"
+    MARKETING_VERSION: "1.0.46"
+    CURRENT_PROJECT_VERSION: "48"
 
 targets:
   Animerep:
