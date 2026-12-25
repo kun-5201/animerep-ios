@@ -2,6 +2,8 @@ import Foundation
 import Security
 
 /// Token 与登录账号存 Keychain（原版是明文存本地，本 App 改用 Keychain）。
+/// 只存 token 与账号（账号供登录页预填），绝不存密码——
+/// 旧版存过密码，启动/登录时 purgeLegacyPassword() 把它删掉。
 enum TokenStore {
     private static let service = "com.kun5201.animerep"
     private static let tokenAccount = "x-token"
@@ -54,16 +56,19 @@ enum TokenStore {
     static func loadToken() -> String? { load(account: tokenAccount) }
     static func deleteToken() { delete(account: tokenAccount) }
 
-    static func saveLogin(account: String, password: String) {
+    /// 只存账号，不存密码（密码只在登录请求里用一次，用完即弃）。
+    static func saveAccount(_ account: String) {
         save(account, account: loginAccount)
-        save(password, account: loginPassword)
+        delete(account: loginPassword)
     }
 
-    static func loadLogin() -> (account: String, password: String)? {
-        guard let account = load(account: loginAccount),
-            let password = load(account: loginPassword)
-        else { return nil }
-        return (account, password)
+    static func loadAccount() -> String? {
+        load(account: loginAccount)
+    }
+
+    /// 删掉旧版存进 Keychain 的明文密码（幂等，删不存在的也无妨）。
+    static func purgeLegacyPassword() {
+        delete(account: loginPassword)
     }
 
     static func clearAll() {
@@ -86,7 +91,7 @@ enum LocalHistoryStore {
     }
 
     static func save(_ item: LocalHistoryItem) {
-        var items = load().filter { $0.vid != item.vid || $0.part != item.part }
+        var items = load().filter { $0.historyKey != item.historyKey }
         items.insert(item, at: 0)
         if items.count > maxItems { items = Array(items.prefix(maxItems)) }
         if let data = try? JSONEncoder().encode(items) {
@@ -96,6 +101,15 @@ enum LocalHistoryStore {
 
     static func delete(vid: Int, part: String) {
         let items = load().filter { !($0.vid == vid && $0.part == part) }
+        if let data = try? JSONEncoder().encode(items) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    /// 按条删（历史页左滑删除用）：影视的 vodId 可能是非数字字符串，
+    /// 按 vid+part 删会误删同名集，改按整条的去重键删。
+    static func delete(_ item: LocalHistoryItem) {
+        let items = load().filter { $0.historyKey != item.historyKey }
         if let data = try? JSONEncoder().encode(items) {
             UserDefaults.standard.set(data, forKey: key)
         }

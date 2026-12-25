@@ -57,14 +57,16 @@ struct DetailView: View {
     @State private var commentPage = 1
     @State private var commentsLoading = false
     @State private var commentsLoaded = false
+    @State private var commentsFailed = false
     @State private var showFullContent = false
     @State private var recommendations: [Video] = []
+    /// 起播前估算的资源大小文字（v1.0.32）：后台解析默认线路估算；
+    /// 起播后显示会话里当前在播资源的大小，拿不到显示“—”。
+    @State private var prePlaySizeText: String?
     @State private var showFeedback = false
     @State private var showLogin = false
     @State private var showShare = false
     @State private var danmuText = ""
-    @State private var toast: String?
-    @State private var toastTask: Task<Void, Never>?
     @State private var isCollecting = false
 
     private let bg = AnimerepTokens.darkBackground
@@ -142,16 +144,6 @@ struct DetailView: View {
                 )
                 .ignoresSafeArea()
                 .zIndex(isPlayerFullscreen ? 100 : 0)
-                if let toast {
-                    Text(toast)
-                        .font(.animerepBody(size: AnimerepTokens.size14))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(Color.black.opacity(0.8), in: Capsule())
-                        .padding(.bottom, 72)
-                        .zIndex(200)
-                }
             }
         }
         .preferredColorScheme(.dark)
@@ -200,9 +192,6 @@ struct DetailView: View {
         }
         .sheet(isPresented: $showShare) {
             ShareSheet(activityItems: ["\(video.name) - 动漫共和国"])
-        }
-        .onChange(of: downloads.lastError) { error in
-            if let error { showToast(error) }
         }
     }
 
@@ -281,7 +270,8 @@ struct DetailView: View {
             metaRow
             actionRow
             episodeSection
-            if let content = detail?.content, !content.isEmpty {
+            // 简介可能带 <p>…</p> 原始标签，渲染前剥掉（v1.0.32）。
+            if let content = stripHTMLTags(detail?.content), !content.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("简介")
                         .font(.animerepDisplay(size: AnimerepTokens.size20, weight: .semibold))
@@ -299,7 +289,9 @@ struct DetailView: View {
                     .frame(maxWidth: .infinity)
                     .padding()
             } else if let errorMessage {
-                ErrorBanner(message: errorMessage)
+                ErrorBanner(message: errorMessage) {
+                    Task { await loadDetail() }
+                }
             }
         }
     }
@@ -324,15 +316,22 @@ struct DetailView: View {
         let items = [
             detail?.year, detail?.area, detail?.type,
         ].compactMap { $0 }.filter { !$0.isEmpty }
-        return Group {
+        return VStack(alignment: .leading, spacing: 4) {
             if !items.isEmpty {
                 Text(items.joined(separator: " / "))
                     .font(.animerepBody(size: AnimerepTokens.size14))
                     .foregroundColor(text2)
                     .lineLimit(2)
-                    .padding(.horizontal)
+            }
+            // 资源大小只在详情页元信息区显示（v1.0.32，用户定）：
+            // 起播前默认线路估算，起播后当前在播资源，拿不到“—”。
+            if detail != nil {
+                Text("资源大小 \(playerSession.currentResourceSizeText ?? prePlaySizeText ?? "—")")
+                    .font(.animerepBody(size: AnimerepTokens.size14))
+                    .foregroundColor(text2)
             }
         }
+        .padding(.horizontal)
     }
 
     private var actionRow: some View {
@@ -408,8 +407,8 @@ struct DetailView: View {
                 .foregroundColor(text2)
                 .buttonStyle(.plain)
                 Spacer()
-                if let continu = detail?.continu, !continu.isEmpty {
-                    Text(continu)
+                if let badge = detail?.continuBadge {
+                    Text(badge)
                         .font(.animerepBody(size: AnimerepTokens.size13))
                         .foregroundColor(text2)
                         .lineLimit(1)
@@ -523,11 +522,18 @@ struct DetailView: View {
                     .frame(maxWidth: .infinity)
                     .padding()
             } else if comments.isEmpty {
-                Text("暂无评论")
-                    .font(.animerepBody(size: AnimerepTokens.size14))
-                    .foregroundColor(text2)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 24)
+                VStack(spacing: 10) {
+                    Text(commentsFailed ? "评论加载失败" : "暂无评论")
+                        .font(.animerepBody(size: AnimerepTokens.size14))
+                        .foregroundColor(text2)
+                    if commentsFailed {
+                        Button("重试") { Task { await loadComments(page: 1) } }
+                            .font(.animerepBody(size: AnimerepTokens.size14, weight: .semibold))
+                            .foregroundColor(accent)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 24)
             } else {
                 ForEach(comments) { comment in
                     commentRow(comment)
@@ -657,6 +663,10 @@ struct DetailView: View {
             }
             if autoPlay, selectedPart == initialPart, initialPart != nil {
                 playSelected(startTime: resumeTime)
+            } else {
+                // 起播前估算资源大小（后台跑，不卡页面；自动续播时
+                // 会话起播后自己会算，不重复解析）。
+                refreshPrePlaySize()
             }
             await loadRecommendations()
         } catch {
@@ -675,6 +685,49 @@ struct DetailView: View {
         }
     }
 
+    /// 起播前资源大小估算：后台解析当前集默认线路（和点播同一套
+    /// playSource + PlayResolver，默认清晰度偏好也一致：H.264 优先、
+    /// 非 4K 次之），拿默认那档地址估算。失败只写日志、显示“—”，
+    /// 不弹错、不挡点播；点播时照常重新解析，不复用这里的地址。
+    private func refreshPrePlaySize() {
+        guard let group = currentGroup, let part = currentPart else { return }
+        // 已下载的本集直接用本地文件大小，不用解析。
+        if let local = downloads.localFile(vid: video.id, part: part) {
+            let url = local.absoluteString
+            Task {
+                let info = await ResourceSize.size(for: url)
+                await MainActor.run { prePlaySizeText = info?.displayText }
+            }
+            return
+        }
+        let vid = video.id
+        Task {
+            do {
+                let sources = try await api.playSource(vid: vid, play: group.play, part: part)
+                guard let source = sources.first else { return }
+                let urls = try await PlayResolver.resolve(source: source)
+                let chosen = urls.first(where: { $0.isAVC })
+                    ?? urls.first(where: {
+                        !$0.name.localizedCaseInsensitiveContains("4K") && !$0.isHEVC
+                    })
+                    ?? urls.first(where: { !$0.isHEVC })
+                    ?? urls.first
+                guard let chosen else { return }
+                let info = await ResourceSize.size(
+                    for: chosen.url, bitrateKbps: chosen.bitrate)
+                await MainActor.run {
+                    // 期间切了集/已起播：不盖会话的当前大小。
+                    guard currentPart == part,
+                          playerSession.currentResourceSizeText == nil
+                    else { return }
+                    prePlaySizeText = info?.displayText
+                }
+            } catch {
+                AppLog.log("[size] anime preplay resolve fail=\(error.localizedDescription)")
+            }
+        }
+    }
+
     /// 点播：在内嵌播放器里播，停留在详情页，不跳页。
     private func playSelected(startTime: Double = 0) {
         guard let group = currentGroup, let part = currentPart else { return }
@@ -689,14 +742,15 @@ struct DetailView: View {
         }
         isCollecting = true
         do {
-            let message = try await api.toggleCollect(vid: video.id)
-            showToast(message)
+            _ = try await api.toggleCollect(vid: video.id)
             // 重新拉详情，拿服务端真实的 iscollect 状态。
             if let data = try? await api.videoDetail(id: video.id) {
                 detail = data
             }
+        } catch APIError.loginExpired {
+            showLogin = true
         } catch {
-            showToast(error.localizedDescription)
+            AppLog.log("[detail] collect fail: \(error.localizedDescription)")
         }
         isCollecting = false
     }
@@ -710,7 +764,6 @@ struct DetailView: View {
         do {
             let sources = try await api.playSource(vid: video.id, play: group.play, part: part)
             guard let source = sources.first else {
-                showToast("查询无果")
                 return
             }
             let urls = try await PlayResolver.resolve(source: source)
@@ -718,32 +771,37 @@ struct DetailView: View {
             guard let target = urls.first(where: { $0.type == "mp4" }),
                 let url = URL(string: target.url)
             else {
-                showToast("该清晰度为流媒体，暂不支持离线下载")
                 return
             }
             downloads.download(video: video, part: part, play: group.play, quality: target.name, url: url)
         } catch {
-            showToast(error.localizedDescription)
         }
     }
 
     private func loadComments(page: Int) async {
+        guard !commentsLoading else { return }
         commentsLoading = true
         do {
             let data = try await api.comments(vid: video.id, limit: 20, page: page)
             if page == 1 {
                 comments = data.items
             } else {
-                comments.append(contentsOf: data.items)
+                var seen = Set(comments.map(\.id))
+                comments.append(
+                    contentsOf: data.items.filter { seen.insert($0.id).inserted })
             }
             commentTotal = data.total
             commentPage = page
             commentsLoaded = true
+            commentsFailed = false
         } catch {
+            // 第一页失败出重试（不误报暂无评论）；翻页失败保留已显示，
+            // 页码不推进，点加载更多重试同一页。
             if page == 1 {
                 comments = []
+                commentsFailed = true
             }
-            showToast(error.localizedDescription)
+            AppLog.log("[detail] comments fail page=\(page): \(error.localizedDescription)")
         }
         commentsLoading = false
     }
@@ -760,23 +818,14 @@ struct DetailView: View {
             // 内嵌播时用当前播放位置（没播时为 0）。
             let timePoint = playerSession.player.isPlaying
                 ? Int(playerSession.player.currentTime) : 0
-            let message = try await api.sendDanmu(
+            _ = try await api.sendDanmu(
                 vid: video.id, play: group.play, part: part, content: content, timePoint: timePoint)
             danmuText = ""
-            showToast(message)
+        } catch APIError.loginExpired {
+            showLogin = true
         } catch {
-            showToast(error.localizedDescription)
-        }
-    }
-
-    private func showToast(_ message: String) {
-        toast = message
-        toastTask?.cancel()
-        toastTask = Task {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            if !Task.isCancelled {
-                toast = nil
-            }
+            // 发送失败保留输入内容，用户可直接重试。
+            AppLog.log("[detail] danmu fail: \(error.localizedDescription)")
         }
     }
 }

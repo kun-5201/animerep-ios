@@ -9,6 +9,8 @@ struct LoginView: View {
     @State private var password = ""
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @FocusState private var focusedField: Field?
+    private enum Field { case account, password }
 
     var body: some View {
         NavigationStack {
@@ -22,12 +24,18 @@ struct LoginView: View {
 
                 VStack(spacing: 14) {
                     TextField(isEmailMode ? "请输入邮箱帐号" : "请输入手机号码", text: $account)
+                        .focused($focusedField, equals: .account)
+                        .submitLabel(.next)
+                        .onSubmit { focusedField = .password }
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(isEmailMode ? .emailAddress : .phonePad)
                         .padding()
                         .glassCard(cornerRadius: 12)
                     SecureField("请输入密码", text: $password)
+                        .focused($focusedField, equals: .password)
+                        .submitLabel(.go)
+                        .onSubmit { Task { await doLogin() } }
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .padding()
@@ -78,6 +86,13 @@ struct LoginView: View {
             .padding(.top, 24)
             .navigationTitle("登录")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                // 只预填上次登录的账号，密码永不落盘、每次手输。
+                if account.isEmpty, let saved = TokenStore.loadAccount() {
+                    account = saved
+                    isEmailMode = saved.contains("@")
+                }
+            }
             .onChange(of: api.isLoggedIn) { loggedIn in
                 // 注册页自动登录成功后，登录页也一并退出
                 if loggedIn { dismiss() }
@@ -100,10 +115,12 @@ struct LoginView: View {
             errorMessage = "密码不得小于6个字符"
             return
         }
+        focusedField = nil
         isLoading = true
         errorMessage = nil
         do {
             _ = try await api.login(account: account, password: password)
+            password = ""
             dismiss()
         } catch {
             // 显示服务端返回的原样 message，不编造

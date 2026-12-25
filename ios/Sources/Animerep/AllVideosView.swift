@@ -8,8 +8,9 @@ import SwiftUI
 ///   （more_page.dart）与线上实测都确认支持这 7 个参数。
 /// - 选项列表取 /app/channel/ 每频道带的 types/areas/years；不传 channel 时按
 ///   全部频道合并（去重、保序；年份按数字倒序；空字符串地区去掉）。
-/// - 排序：最新 addtime（默认，原版该页默认也是 addtime）、最热 hits、高分 stars，
-///   三个值都实测回 20000 且顺序不同；weight 是首页列表的默认值，本页不用。
+/// - 排序：最新 addtime（默认，原版该页默认也是 addtime）、推荐 weight、
+///   高分 stars。hits 不是服务端认的排序值（传了被忽略回默认顺序），
+///   旧版“最热”选了等于没选，已换成 weight。
 struct AllVideosView: View {
     /// 当前频道（首页选中的频道）；nil = 全部频道。
     let channel: Channel?
@@ -22,6 +23,9 @@ struct AllVideosView: View {
     @State private var isLoading = false
     @State private var isLoadingMore = false
     @State private var errorMessage: String?
+    /// 筛选切换代次：快速连点筛选时慢请求回来代次对不上就丢弃，
+    /// 不让旧筛选结果覆盖新筛选（旧版谁后回来谁赢）。
+    @State private var generation = 0
 
     @State private var selectedType: String?
     @State private var selectedArea: String?
@@ -53,7 +57,7 @@ struct AllVideosView: View {
     }
 
     private var sortOptions: [(name: String, value: String)] {
-        [("最新", "addtime"), ("最热", "hits"), ("高分", "stars")]
+        [("最新", "addtime"), ("推荐", "weight"), ("高分", "stars")]
     }
 
     private func merged(from keyPath: KeyPath<Channel, [String]?>) -> [String] {
@@ -169,7 +173,7 @@ struct AllVideosView: View {
             if isLoading, videos.isEmpty {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let errorMessage {
+            } else if let errorMessage, videos.isEmpty {
                 VStack(spacing: 12) {
                     Text(errorMessage)
                         .foregroundColor(text2)
@@ -182,16 +186,36 @@ struct AllVideosView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if videos.isEmpty {
-                VStack(spacing: 8) {
+                VStack(spacing: 12) {
                     Image(systemName: "tv")
                         .font(.largeTitle)
                         .foregroundColor(text2)
                     Text("没有找到相关内容")
                         .foregroundColor(text2)
+                    Button("重试") { Task { await reload() } }
+                        .fontWeight(.semibold)
+                        .foregroundColor(accent)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .glassPill()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
+                    if let errorMessage {
+                        HStack(spacing: 10) {
+                            Text("刷新失败：\(errorMessage)")
+                                .font(.caption)
+                                .foregroundColor(text2)
+                            Spacer()
+                            Button("重试") { Task { await reload() } }
+                                .font(.caption)
+                                .fontWeight(.semibold)
+                                .foregroundColor(accent)
+                        }
+                        .padding(.horizontal)
+                        .padding(.bottom, 8)
+                    }
                     LazyVGrid(columns: columns, spacing: 14) {
                         ForEach(videos) { video in
                             NavigationLink(value: video) {
@@ -230,8 +254,8 @@ struct AllVideosView: View {
             CoverImage(urlString: video.pic, aspect: 3.0 / 4.0)
                 .clipShape(RoundedRectangle(cornerRadius: AnimerepTokens.radius14))
                 .overlay(alignment: .bottomLeading) {
-                    if let continu = video.continu, !continu.isEmpty {
-                        Text(continu)
+                    if let badge = video.continuBadge {
+                        Text(badge)
                             .font(.caption2)
                             .fontWeight(.semibold)
                             .foregroundColor(.white)
@@ -252,35 +276,55 @@ struct AllVideosView: View {
     // MARK: - 加载
 
     private func reload() async {
+        generation += 1
+        let gen = generation
+        // 快照当前筛选：请求在途时用户再改筛选，回来按代次丢弃，
+        // 不拿新筛选值去解释旧请求的结果。
+        let type = selectedType
+        let area = selectedArea
+        let year = selectedYear
+        let sort = selectedSort
         isLoading = true
+        isLoadingMore = false
         errorMessage = nil
         page = 1
         do {
             let data = try await api.videoList(
-                channel: channel?.id, type: selectedType, area: selectedArea,
-                year: selectedYear, sort: selectedSort, limit: pageSize, page: 1)
+                channel: channel?.id, type: type, area: area,
+                year: year, sort: sort, limit: pageSize, page: 1)
+            guard gen == generation else { return }
             videos = data.items
             total = data.total
         } catch {
+            guard gen == generation else { return }
+            // 有旧列表时不整页换错误页，网格上方出一条失败提示。
             errorMessage = error.localizedDescription
         }
-        isLoading = false
+        if gen == generation { isLoading = false }
     }
 
     private func loadMore() async {
         guard !isLoading, !isLoadingMore, videos.count < total else { return }
+        let gen = generation
+        let type = selectedType
+        let area = selectedArea
+        let year = selectedYear
+        let sort = selectedSort
         isLoadingMore = true
         do {
             let next = page + 1
             let data = try await api.videoList(
-                channel: channel?.id, type: selectedType, area: selectedArea,
-                year: selectedYear, sort: selectedSort, limit: pageSize, page: next)
+                channel: channel?.id, type: type, area: area,
+                year: year, sort: sort, limit: pageSize, page: next)
+            guard gen == generation else { return }
             page = next
-            videos.append(contentsOf: data.items)
+            var seen = Set(videos.map(\.id))
+            videos.append(contentsOf: data.items.filter { seen.insert($0.id).inserted })
             total = data.total
         } catch {
-            errorMessage = error.localizedDescription
+            // 翻页失败保留已显示内容，不整页换成错误页；
+            // 页码不推进，滑到底可重试同一页。
         }
-        isLoadingMore = false
+        if gen == generation { isLoadingMore = false }
     }
 }

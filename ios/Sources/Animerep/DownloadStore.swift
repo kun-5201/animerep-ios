@@ -124,7 +124,11 @@ extension DownloadStore: URLSessionDownloadDelegate {
         guard parts.count >= 3, let vid = Int(parts[0]) else { return }
         let key = Self.key(vid: vid, part: String(parts[2]))
         let ratio = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
-        DispatchQueue.main.async { self.progress[key] = ratio }
+        DispatchQueue.main.async {
+            if abs((self.progress[key] ?? -1) - ratio) >= 0.01 || ratio >= 1 {
+                self.progress[key] = ratio
+            }
+        }
     }
 
     func urlSession(

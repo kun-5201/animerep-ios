@@ -41,14 +41,14 @@ struct VideoCard: View {
             CoverImage(urlString: video.pic, aspect: 3.0 / 4.0)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(alignment: .bottomLeading) {
-                    if let continu = video.continu, !continu.isEmpty {
-                        Text(continu)
+                    if let badge = video.continuBadge {
+                        Text(badge)
                             .font(.caption2)
                             .fontWeight(.semibold)
                             .foregroundColor(.white)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 3)
-                            .glassPill()
+                            .background(Color.black.opacity(0.55), in: Capsule())
                             .padding(6)
                     }
                 }
@@ -69,13 +69,24 @@ struct VideoCard: View {
 
 struct ErrorBanner: View {
     let message: String
+    /// 可选重试动作：给了就在横幅右侧出「重试」按钮，
+    /// 加载失败不用退出页面重进。
+    var onRetry: (() -> Void)? = nil
     var body: some View {
-        Text(message)
-            .font(.subheadline)
-            .foregroundColor(.red)
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassCard()
-            .padding(.horizontal)
+        HStack(spacing: 12) {
+            Text(message)
+                .font(.subheadline)
+                .foregroundColor(.red)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let onRetry {
+                Button("重试", action: onRetry)
+                    .font(.subheadline)
+                    .fontWeight(.semibold)
+                    .foregroundColor(AnimerepTokens.accent)
+            }
+        }
+        .padding()
+        .glassCard()
+        .padding(.horizontal)
     }
 }

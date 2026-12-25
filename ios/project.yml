@@ -11,8 +11,12 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "16.2"
-    MARKETING_VERSION: "1.0.14"
-    CURRENT_PROJECT_VERSION: "13"
+    # 版本规则（用户 2026-12-10 定）：每次编新包上源前先跑
+    # scripts/bump-version.py——MARKETING_VERSION patch +1，
+    # CURRENT_PROJECT_VERSION +1，两者同步走；appstore.json 里 limi 的
+    # version 也改成同一版本号（gh_store.py push 开头会校验）。
+    MARKETING_VERSION: "1.0.44"
+    CURRENT_PROJECT_VERSION: "46"
 
 targets:
   Animerep:
@@ -20,16 +24,7 @@ targets:
     platform: iOS
     sources:
       - Sources/Animerep
-      # 非代码资源不会被上面的目录条目自动带进 bundle，必须显式声明
-      # （否则 Bundle.main.url(forResource:) 找不到，轮播视频起不来）。
-      - path: Sources/Animerep/carousel1.mp4
-        buildPhase: resources
-      - path: Sources/Animerep/carousel2.mp4
-        buildPhase: resources
-      - path: Sources/Animerep/carousel3.mp4
-        buildPhase: resources
-      - path: Sources/Animerep/carousel4.mp4
-        buildPhase: resources
+      # v1.0.41 瘦身：顶部改静态封面后，内置轮播视频 carousel1-4.mp4（约 23MB）已删。
       # 用户自己的 QQ 反馈群二维码（原图，原样进 bundle，见 FeedbackQQ.swift）。
       - path: Sources/Animerep/feedback-qq-group.jpg
         buildPhase: resources
@@ -43,7 +38,7 @@ targets:
       # 写成 Info.plist 的落盘路径（构建机上生成，不进提交）。
       path: Sources/Animerep/Info.plist
       properties:
-        CFBundleDisplayName: limi
+        CFBundleDisplayName: 四海
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UISupportedInterfaceOrientations:

@@ -4,7 +4,6 @@ struct MineView: View {
     @StateObject private var api = APIClient.shared
     @StateObject private var downloads = DownloadStore.shared
     @State private var showLogin = false
-    @State private var showLogoutConfirm = false
     @State private var playDownloadItem: DownloadPlayItem?
     /// 下载播放的会话（点下载行时新建；全屏播，关掉即停）。
     @State private var downloadSession: PlayerSession?
@@ -13,7 +12,25 @@ struct MineView: View {
         NavigationStack {
             List {
                 Section {
-                    if api.isLoggedIn, let user = api.currentUser {
+                    if api.isLoggedIn, api.currentUser == nil {
+                        // 有 token 但用户信息没拉到（断网启动保留登录态）：
+                        // 显示已登录 + 重试，不误报未登录。
+                        HStack(spacing: 14) {
+                            Image(systemName: "person.crop.circle.fill")
+                                .font(.system(size: 52))
+                                .foregroundColor(.secondary)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("已登录")
+                                    .font(.headline)
+                                Button("重新获取用户信息") {
+                                    Task { _ = try? await api.userInfo() }
+                                }
+                                .font(.subheadline)
+                                .foregroundColor(AnimerepTokens.accent)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    } else if api.isLoggedIn, let user = api.currentUser {
                         HStack(spacing: 14) {
                             avatarView(urlString: user.avatar ?? user.picture)
                             VStack(alignment: .leading, spacing: 4) {
@@ -39,9 +56,6 @@ struct MineView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("未登录")
                                     .font(.headline)
-                                Text("登录后同步观看历史")
-                                    .font(.subheadline)
-                                    .foregroundColor(.secondary)
                             }
                         }
                         .padding(.vertical, 4)
@@ -92,10 +106,14 @@ struct MineView: View {
                     }
                 }
 
+                // 源不显示：“我的”页不列内置源清单、不显示当前在用的源，
+                // 也不留自己填源的输入框——不填就用内置的（默认魔都），
+                // 播放按画质梯子自动在内置源之间切换（见 QualitySources.swift）。
                 Section {
                     if api.isLoggedIn {
+                        // 点“退出登录”就是退出，不弹确认框。
                         Button(role: .destructive) {
-                            showLogoutConfirm = true
+                            api.logout()
                         } label: {
                             Text("退出登录")
                         }
@@ -109,15 +127,33 @@ struct MineView: View {
                 }
 
                 Section {
+                    NavigationLink("日志") { AppLogView() }
+                }
+                Section {
                     HStack {
                         Text("关于")
                         Spacer()
-                        Text("limi")
+                        Text("四海")
                             .foregroundColor(.secondary)
                     }
-                    Text("首页、搜索、详情与播放使用动漫共和国官方接口；播放无需登录。")
+                }
+
+                // 版本号：从 Bundle 读，不写死，跟着 project.yml 走。
+                Section {
+                    Text(appVersionText)
                         .font(.caption)
                         .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .listRowBackground(Color.clear)
+                }
+
+                // 底部留白：底部是悬浮 tab 栏（不占安全区），不留白
+                // 最后一行会被 tab 栏挡住，看不全。
+                Section {
+                    Color.clear
+                        .frame(height: 96)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                 }
             }
             .navigationTitle("我的")
@@ -146,20 +182,21 @@ struct MineView: View {
                     .onDisappear { OrientationLock.shared.exitFullscreen() }
                 }
             }
-            .confirmationDialog(
-                "退出登录？", isPresented: $showLogoutConfirm, titleVisibility: .visible
-            ) {
-                Button("退出登录", role: .destructive) {
-                    api.logout()
-                }
-                Button("取消", role: .cancel) {}
-            }
             .task {
                 if api.isLoggedIn, api.currentUser == nil {
                     _ = try? await api.userInfo()
                 }
             }
         }
+    }
+
+    /// 版本号显示：从 Bundle 读 CFBundleShortVersionString 和
+    /// CFBundleVersion，不写死，跟着 project.yml 走。
+    /// 格式如“limi 1.0.14（build 14）”。
+    private var appVersionText: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        return "四海 \(version)（build \(build)）"
     }
 
     private func avatarView(urlString: String?) -> some View {

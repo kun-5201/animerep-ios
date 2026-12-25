@@ -14,9 +14,17 @@ struct RegisterView: View {
     @State private var captchaAnswer = ""
     @State private var smsCode = ""
 
-    @State private var captchaImage: UIImage?
-    @State private var captchaUUID: String?
+    /// 图形验证码挑战：uuid 与图片原子绑定成一对，提交时整对快照。
+    /// 旧版两个 @State 分开存，刷新在途时可能拿新 uuid 配旧图答案
+    /// （或反之）提交，服务端必判错还看不出原因。
+    private struct CaptchaChallenge {
+        let uuid: String
+        let image: UIImage
+    }
+    @State private var captcha: CaptchaChallenge?
     @State private var captchaLoading = false
+    /// 验证码加载代次：并发刷新时只有最后一次的结果生效。
+    @State private var captchaGeneration = 0
     @State private var lastCaptchaAt: Date?
     @State private var showCaptchaZoom = false
 
@@ -63,8 +71,8 @@ struct RegisterView: View {
                 // 图形验证码：图只有 150x40、字符重叠旋转变色，人眼很难读，
                 // 所以全宽显示 + 点图全屏放大（双指缩放/拖动），全屏里点图换一张。
                 VStack(spacing: 8) {
-                    if let captchaImage {
-                        Image(uiImage: captchaImage)
+                    if let captcha {
+                        Image(uiImage: captcha.image)
                             .resizable()
                             .aspectRatio(150 / 40, contentMode: .fit)
                             .frame(maxWidth: .infinity)
@@ -95,9 +103,9 @@ struct RegisterView: View {
                 }
                 .padding(.horizontal)
                 .fullScreenCover(isPresented: $showCaptchaZoom) {
-                    if let captchaImage {
+                    if let captcha {
                         CaptchaZoomView(
-                            image: captchaImage,
+                            image: captcha.image,
                             onRefresh: {
                                 await loadCaptcha()
                                 return errorMessage
@@ -168,6 +176,19 @@ struct RegisterView: View {
         }
         .navigationTitle("注册")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: account) { _ in
+            // 验证码是发给旧账号的：改账号后作废，防拿旧码注册新账号。
+            if codeSent {
+                codeSent = false
+                smsCode = ""
+                countdown = 0
+            }
+        }
+        .onChange(of: isEmailMode) { _ in
+            codeSent = false
+            smsCode = ""
+            countdown = 0
+        }
         .task { await loadCaptcha() }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
             if countdown > 0 { countdown -= 1 }
@@ -178,31 +199,38 @@ struct RegisterView: View {
         !account.isEmpty && !userName.isEmpty && password.count >= 6 && !smsCode.isEmpty
     }
 
-    /// 换一张图形验证码。原 App 3 秒内重复获取会提示过于频繁，限制保留。
-    /// 返回是否真的换到新图（限流/失败时返回 false，errorMessage 里有原因）。
+    /// 换一张图形验证码。原 App 3 秒内重复获取会提示过于频繁，限制保留；
+    /// force=true 时绕过（发码后旧 uuid 已被服务端消费，必须立刻换新）。
+    /// uuid 与图片解码成功后原子一起发布，失败不留半对；
+    /// 并发刷新只有最后一次生效。返回是否真的换到新图。
     @discardableResult
-    private func loadCaptcha() async -> Bool {
-        if let lastCaptchaAt, Date().timeIntervalSince(lastCaptchaAt) < 3 {
+    private func loadCaptcha(force: Bool = false) async -> Bool {
+        if !force, let lastCaptchaAt, Date().timeIntervalSince(lastCaptchaAt) < 3 {
             errorMessage = "获取问题过于频繁，请稍后重试！"
             return false
         }
+        captchaGeneration += 1
+        let gen = captchaGeneration
         captchaLoading = true
         errorMessage = nil
         do {
             let data = try await api.fetchCaptcha()
+            guard gen == captchaGeneration else { return false }
             lastCaptchaAt = Date()
-            captchaUUID = data.uuid
-            captchaAnswer = ""
             let b64 = data.image_base64.split(separator: ",", maxSplits: 1).last.map(String.init)
                 ?? data.image_base64
-            if let raw = Data(base64Encoded: b64), let image = UIImage(data: raw) {
-                captchaImage = image
-            } else {
-                errorMessage = "验证码图片加载失败，请点图片重试"
+            guard let raw = Data(base64Encoded: b64), let image = UIImage(data: raw) else {
+                // 图解不出来：整对作废，不留只有 uuid 的半截挑战。
+                captcha = nil
+                captchaAnswer = ""
+                errorMessage = "验证码图片加载失败，请点此重试"
                 captchaLoading = false
                 return false
             }
+            captcha = CaptchaChallenge(uuid: data.uuid, image: image)
+            captchaAnswer = ""
         } catch {
+            guard gen == captchaGeneration else { return false }
             errorMessage = error.localizedDescription
             captchaLoading = false
             return false
@@ -221,7 +249,9 @@ struct RegisterView: View {
             errorMessage = "请输入正确的中国大陆号码"
             return
         }
-        guard let uuid = captchaUUID, !uuid.isEmpty else {
+        // 整对快照：uuid 与用户看的那张图的答案一起提交，
+        // 提交在途时刷新换图也不串对。
+        guard let challenge = captcha, !challenge.uuid.isEmpty else {
             errorMessage = "请先完成图形验证码"
             return
         }
@@ -234,17 +264,34 @@ struct RegisterView: View {
         isSendingCode = true
         errorMessage = nil
         do {
-            try await api.sendSmsCode(account: account, uuid: uuid, dots: answer)
+            try await api.sendSmsCode(
+                account: account, uuid: challenge.uuid, dots: answer)
             codeSent = true
             countdown = countdownSeconds
+            // 发码成功后旧 uuid 已被消费：立刻强制换一张新图，
+            // 下次重发不用对着已消费的旧图填。刷新失败把旧对作废，
+            // 界面出“点此加载验证码”，不留假挑战。
+            let refreshed = await loadCaptcha(force: true)
+            if !refreshed {
+                captcha = nil
+                captchaAnswer = ""
+                errorMessage = "验证码已发送，图形验证码刷新失败，请点此重新加载"
+            }
         } catch {
             // 图形验证码答错：服务端回 429101「验证不通过」，自动换一张新图，
-            // 不让用户对着旧图死磕；3 秒限流内换不到时保留限流提示。
+            // 不让用户对着旧图死磕。
             if isCaptchaMismatch(error) {
-                if await loadCaptcha() {
+                if await loadCaptcha(force: true) {
                     errorMessage = "图形验证码不对，已换一张，请重新输入"
                 }
+            } else if let apiError = error as? APIError, case .server = apiError {
+                // 服务端已响应（如账号已注册）：uuid 大概率已被消费，
+                // 换新图再让用户改完重试；保留服务端原样 message。
+                let message = error.localizedDescription
+                _ = await loadCaptcha(force: true)
+                errorMessage = message
             } else {
+                // 网络错误请求可能没到服务端：保留当前挑战可直接重试。
                 errorMessage = error.localizedDescription
             }
         }

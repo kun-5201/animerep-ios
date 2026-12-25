@@ -12,14 +12,15 @@ import UIKit
 /// 图片源、占位样式都不动：先文字、封面后渲染的规则不变。
 actor ImageCache {
     static let shared = ImageCache()
-
-    private let memoryCache = NSCache<NSString, UIImage>()
+    // NSCache 线程安全：同步命中走这里，滑动复用不再闪占位。
+    nonisolated static let syncCache = NSCache<NSString, UIImage>()
+    private var memoryCache: NSCache<NSString, UIImage> { Self.syncCache }
     private let session: URLSession
     private var inFlight: [String: Task<UIImage?, Never>] = [:]
 
     private init() {
-        memoryCache.totalCostLimit = 120 * 1024 * 1024
-        memoryCache.countLimit = 300
+        Self.syncCache.totalCostLimit = 120 * 1024 * 1024
+        Self.syncCache.countLimit = 300
         let config = URLSessionConfiguration.default
         config.urlCache = URLCache(
             memoryCapacity: 100 * 1024 * 1024,
@@ -94,10 +95,27 @@ struct CachedImage<Placeholder: View>: View {
     @ViewBuilder let placeholder: () -> Placeholder
 
     @State private var uiImage: UIImage?
+    /// 归一化后的地址：源站封面常带空格/中文，URL(string:) 直接建
+    /// 会失败永远占位；百分号编码后再建。缓存键与请求都用归一化串，
+    /// 同步命中与异步填充对得上。
+    private var normalizedURLString: String? {
+        guard let urlString, !urlString.isEmpty else { return nil }
+        if URL(string: urlString) != nil { return urlString }
+        return urlString.addingPercentEncoding(
+            withAllowedCharacters: .urlQueryAllowed)
+    }
+    private var bucket: Int {
+        max(120, Int(ceil(targetWidth / 120)) * 120)
+    }
+    private var syncImage: UIImage? {
+        guard let normalizedURLString else { return nil }
+        return ImageCache.syncCache.object(
+            forKey: "\(normalizedURLString)|w\(bucket)" as NSString)
+    }
 
     var body: some View {
         Group {
-            if let uiImage {
+            if let uiImage = uiImage ?? syncImage {
                 Image(uiImage: uiImage)
                     .resizable()
                     .scaledToFill()
@@ -105,10 +123,21 @@ struct CachedImage<Placeholder: View>: View {
                 placeholder()
             }
         }
-        .task(id: urlString) {
-            uiImage = nil
-            guard let urlString, let url = URL(string: urlString) else { return }
-            let image = await ImageCache.shared.image(for: url, targetWidth: targetWidth)
+        // task id 带宽度档：旋转/分屏后需要更大图时重拉，
+        // 不拿小图硬撑大格子。
+        .task(id: "\(normalizedURLString ?? "")|w\(bucket)") {
+            if syncImage == nil { uiImage = nil }
+            guard let normalizedURLString,
+                  let url = URL(string: normalizedURLString) else { return }
+            var image = await ImageCache.shared.image(for: url, targetWidth: targetWidth)
+            if image == nil, !Task.isCancelled {
+                // 偶发网络抖动失败别永久占位：隔一拍重试一次。
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                if !Task.isCancelled {
+                    image = await ImageCache.shared.image(
+                        for: url, targetWidth: targetWidth)
+                }
+            }
             if !Task.isCancelled {
                 uiImage = image
             }

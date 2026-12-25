@@ -39,14 +39,21 @@ struct AnimerepApp: App {
                         Label("历史", systemImage: "clock")
                     }
                     .tag(2)
+                LiveView()
+                    .tabItem {
+                        Label("直播", systemImage: "tv")
+                    }
+                    .tag(3)
                 MineView()
                     .tabItem {
                         Label("我的", systemImage: "person")
                     }
-                    .tag(3)
+                    .tag(4)
             }
             .toolbarBackground(.ultraThinMaterial, for: .tabBar)
             .task {
+                PerfWatchdog.start()
+                AppLog.log("启动 四海 \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")")
                 // 启动时校验已存 token；过期则清除，保持未登录状态。
                 await api.validateTokenIfNeeded()
             }

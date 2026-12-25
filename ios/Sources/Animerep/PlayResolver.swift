@@ -36,6 +36,9 @@ enum PlayResolver {
     }
 
     static func resolve(source: PlaySource) async throws -> [ResolvedURL] {
+        // 切集/离开时父任务取消：立刻抛 CancellationError，
+        // 上层据世代号丢弃，不把旧集解析结果盖到新集/报错页。
+        try Task.checkCancellation()
         let lua = source.parse
         guard let md5Key = regexFirst(#"MD5_AES_KEY\s*=\s*"([^"]+)""#, in: lua),
             let md5IV = regexFirst(#"MD5_AES_IV\s*=\s*"([^"]+)""#, in: lua),
@@ -121,6 +124,7 @@ enum PlayResolver {
         request.setValue(clientCheck, forHTTPHeaderField: checkHeaderName)
 
         let (data, _) = try await URLSession.shared.data(for: request)
+        try Task.checkCancellation()
         let jx = try JSONDecoder().decode(JXResponse.self, from: data)
         guard jx.code == 0, let playAddrs = jx.data?.playAddr else {
             throw APIError.server(code: jx.code, message: jx.msg ?? "解析失败")
@@ -150,6 +154,8 @@ enum PlayResolver {
                 playURL = playURL.replacingOccurrences(of: "bdmov.a.yximgs.com", with: "static.yximgs.com")
             }
             guard playURL.hasPrefix("http://") || playURL.hasPrefix("https://") else { continue }
+            // 同 URL 去重：面板不列重复档、失败集合不误伤同地址另一档。
+            if results.contains(where: { $0.url == playURL }) { continue }
             let lower = playURL.lowercased()
             let type: String
             if lower.contains(".mp4") { type = "mp4" }
@@ -167,6 +173,8 @@ enum PlayResolver {
                 vcodec: item.vcodec
             ))
         }
+        // 只记档数/宽度/host，不记直链/token/签名。
+        AppLog.log("[resolver] anime addrs=\(results.count) widths=\(results.map { String($0.width ?? -1) }.joined(separator: ",")) host=\(results.first.map { ladderHost($0.url) } ?? "-")")
         return results
     }
 }

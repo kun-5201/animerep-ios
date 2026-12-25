@@ -44,17 +44,32 @@ final class PlaybackProgress: ObservableObject {
 }
 
 final class VLCPlayer: NSObject, ObservableObject {
-    private let mediaPlayer = VLCMediaPlayer()
+    // avcodec-hw=any：先试硬解、失败自动落软解。旧版写死
+    // videotoolbox，4K HEVC（hev1/.png 伪装 TS 分片）硬解拒收时
+    // 没有软解兜底，画面黑屏进度不动（2026-12-22 用户报 4K 播不了）。
+    private let mediaPlayer = VLCMediaPlayer(options: ["--avcodec-hw=any", "--network-caching=6000", "--live-caching=6000", "--http-reconnect", "--swscale-mode=0"])
 
     @Published private(set) var isPlaying = false
+    /// 用户/后台暂停中：看门狗据此不把暂停误判成死线。
+    private(set) var isPaused = false
     /// 播放进度（独立对象，见 PlaybackProgress）：只有进度条/时间文字订阅。
     /// 其余代码读 currentTime / duration 时走下面两个计算属性，接口不变。
     let progress = PlaybackProgress()
     var currentTime: Double { progress.currentTime }
     var duration: Double { progress.duration }
-    @Published private(set) var isBuffering = false
+    private(set) var isBuffering = false // 无 UI 读取，不发布免全页重算
     /// 最近一次加载失败的错误信息（nil = 无错误）。PlayerView 监听它来显示报错与换清晰度。
     @Published private(set) var errorMessage: String?
+    /// 错误来源（invalid-url/load-timeout/stopped-no-play/error-state）：
+    /// 界面文案不变，日志/上层据此区分死因，不再一律“加载失败”。
+    private(set) var lastErrorSource: String?
+    /// 有效播放位置：还没起播时 pendingSeek 就是目标位置，
+    /// 切线保进度读它而不是 0（M4）。
+    var effectivePosition: Double { pendingSeek ?? currentTime }
+    private var lastStateName = "none"
+    private var firstFrameLogged = false
+    private var seekGeneration = 0
+    private var loadContext = ""
 
     /// 当前倍速（0.5–2.0）。play 时按它起播；暂停时只记下来。
     var playbackSpeed: Double = 1.0
@@ -71,6 +86,14 @@ final class VLCPlayer: NSObject, ObservableObject {
     private var pendingSeek: Double?
     private var pollTimer: Timer?
     private var backgroundObserver: NSObjectProtocol?
+    /// 本次 load 有没有进过一次播放：拉不到流时 VLC 常常直接走到 .stopped
+    /// 而不是 .error，不记这个就永远报不出失败，换线也触发不了。
+    private var hasPlayedCurrentMedia = false
+    private var lastLoadDate = Date.distantPast
+    /// 用户已离开详情页主动停播：停播引发的 .stopped/.error 状态不报失败
+    /// （否则上层自动换线/降清晰度又把播放拉起来，返回后声音还在），
+    /// 迟到的 .playing 也直接再停。下一次 load 清掉。
+    private var isStoppedByUser = false
 
     override init() {
         super.init()
@@ -79,7 +102,7 @@ final class VLCPlayer: NSObject, ObservableObject {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
         // 0.25 秒节拍：进度 + 时长（VLCKit 没有 AVPlayer 那种周期观察器，自己轮询）。
-        let timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             self?.pollTime()
         }
         pollTimer = timer
@@ -103,26 +126,143 @@ final class VLCPlayer: NSObject, ObservableObject {
     }
 
     /// 换源：URL + 保留的播放进度（秒）。换集 / 换画质 / 历史续播都走这里。
-    func load(urlString: String, startTime: Double = 0) {
+    /// headers 是解析返回的请求头：libvlc 只认
+    /// http-referrer / http-user-agent 两项，其余键记日志不硬塞。
+    /// part/source 只进日志（load 带 part/source/pos 排查死线）；
+    /// startPaused 保留暂停态切线（M4，用户暂停时切线不自动出声）。
+    func load(
+        urlString: String, startTime: Double = 0, headers: [String: String] = [:],
+        timeout: Double = 15, part: String = "", source: String = "",
+        startPaused: Bool = false
+    ) {
         guard let url = normalizedURL(urlString) else {
-            errorMessage = "播放地址无效"
+            // M11：地址无效先停旧 media，旧画面/声音不残留，
+            // 再报 invalid-url（旧版只写 errorMessage，旧流继续播）。
+            stopOldMediaForInvalidLoad(part: part, source: source)
             return
         }
-        load(url: url, startTime: startTime)
+        load(url: url, startTime: startTime, headers: headers, timeout: timeout,
+             part: part, source: source, startPaused: startPaused)
     }
 
-    func load(url: URL, startTime: Double = 0) {
+    private func stopOldMediaForInvalidLoad(part: String, source: String) {
+        mediaPlayer.stop()
+        mediaPlayer.media = nil
+        pendingSeek = nil
+        hasPlayedCurrentMedia = false
+        lastLoadDate = Date()
+        if isPlaying { isPlaying = false }
+        isBuffering = false
+        loadContext = "part=\(part) source=\(source)"
+        AppLog.log("[vlc] load invalid-url part=\(part) source=\(source) old-media-stopped")
+        setError("播放地址无效", source: "invalid-url")
+    }
+
+    private func setError(_ message: String, source: String) {
+        lastErrorSource = source
+        AppLog.log("[vlc] error source=\(source) ctx=\(loadContext) t=\(String(format: "%.1f", currentTime))")
+        if errorMessage == nil { errorMessage = message }
+    }
+
+    func load(
+        url: URL, startTime: Double = 0, headers: [String: String] = [:],
+        timeout: Double = 15, part: String = "", source: String = "",
+        startPaused: Bool = false
+    ) {
+        guard ["http", "https", "file"].contains(url.scheme?.lowercased() ?? "") else {
+            stopOldMediaForInvalidLoad(part: part, source: source)
+            return
+        }
+        isStoppedByUser = false
+        isPaused = startPaused
         errorMessage = nil
+        lastErrorSource = nil
+        firstFrameLogged = false
+        loadContext = "part=\(part) source=\(source)"
         progress.reset()
-        pendingSeek = startTime > 0 ? startTime : nil
-        mediaPlayer.media = VLCMedia(url: url)
-        mediaPlayer.play()
+        hasPlayedCurrentMedia = false
+        lastLoadDate = Date()
+        let clampedStart = startTime.isFinite ? max(0, startTime) : 0
+        pendingSeek = clampedStart > 0 ? clampedStart : nil
+        let media = VLCMedia(url: url)
+        for (key, value) in headers {
+            switch key.lowercased() {
+            case "referer", "referrer":
+                media.addOption(":http-referrer=\(value)")
+            case "user-agent":
+                media.addOption(":http-user-agent=\(value)")
+            default:
+                break
+            }
+        }
+        if !headers.isEmpty {
+            AppLog.log("[vlc] load headers keys=\(headers.keys.sorted().joined(separator: ","))")
+        }
+        // v1.0.43 卡顿调优：缓存 3 秒→6 秒（4K 高码率分片抖动
+        // 3 秒缓冲一断就卡）；adaptive-logic=highest 让 DASH/HLS
+        // 自适应清单选最高档（洛雪 mpd 不选最高档等于没 4K）；
+        // swscale-mode=0 快速双线性，4K 缩到屏宽省 CPU。
+        media.addOption(":network-caching=6000")
+        media.addOption(":live-caching=6000")
+        media.addOption(":http-reconnect")
+        media.addOption(":adaptive-logic=highest")
+        mediaPlayer.media = media
+        if startPaused {
+            // 保留暂停态：不 play、记 isPaused，用户点播放再起
+            // （pendingSeek 在进 playing 时应用）。看门狗据
+            // isPaused 不判死。
+            AppLog.log("[vlc] load paused-held part=\(part) source=\(source)")
+        } else {
+            mediaPlayer.play()
+        }
         mediaPlayer.rate = Float(playbackSpeed)
+        AppLog.log("[vlc] load part=\(part) source=\(source) pos=\(String(format: "%.1f", clampedStart)) host=\(url.host ?? "-") timeout=\(Int(timeout))s paused=\(startPaused)")
+        // 起播超时（按进度判，不看状态标志）：timeout 秒进度还 ≤0.5 秒
+        // 就报加载失败。旧版要求“没进过播放且还在缓冲”，VLC 报了
+        // .playing 但画面/进度不动时永远不报错，黑屏转圈不换线。
+        // 4K 线起播慢（清单+首分片大），调用方传 30 秒，别 15 秒误杀。
+        // 用户暂停/退后台不报。换源会改 lastLoadDate，旧定时器作废。
+        let loadDate = lastLoadDate
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+            await MainActor.run { [weak self] in
+                guard let self, self.lastLoadDate == loadDate,
+                      !self.isStoppedByUser, !self.isPaused,
+                      UIApplication.shared.applicationState == .active,
+                      self.errorMessage == nil,
+                      self.currentTime <= 0.5
+                else { return }
+                AppLog.log("[vlc] load timeout \(Int(timeout))s t=\(String(format: "%.1f", self.currentTime)) host=\(url.host ?? "-") ctx=\(self.loadContext)")
+                self.setError("视频加载失败", source: "load-timeout")
+            }
+        }
     }
 
-    func pause() { mediaPlayer.pause() }
+    func pause() {
+        isPaused = true
+        mediaPlayer.pause()
+    }
+
+    /// 真正停播并释放媒体（离开详情页时调）。不能只 pause()：
+    /// libvlc 的 pause 是切换语义，缓冲/打开中调它停不干净，
+    /// 媒体就绪后照样出声——用户报“返回后还在播放”就是这个。
+    func stopPlayback() {
+        isStoppedByUser = true
+        mediaPlayer.stop()
+        mediaPlayer.media = nil
+        pendingSeek = nil
+        hasPlayedCurrentMedia = false
+        lastLoadDate = Date()
+        if isPlaying { isPlaying = false }
+        isBuffering = false
+        isPaused = false
+        seekGeneration += 1
+        if errorMessage != nil { errorMessage = nil }
+        lastErrorSource = nil
+    }
 
     func play() {
+        isPaused = false
         mediaPlayer.play()
         mediaPlayer.rate = Float(playbackSpeed)
     }
@@ -133,17 +273,47 @@ final class VLCPlayer: NSObject, ObservableObject {
     private func pauseForBackground() {
         if mediaPlayer.isPlaying || mediaPlayer.state == .buffering
             || mediaPlayer.state == .opening {
+            isPaused = true
             mediaPlayer.pause()
         }
     }
 
     /// 快进/快退（滑动进度条松手时用）。还没起播时先记下来，进 playing 再 seek。
+    /// M4：目标钳制到 [0, 时长-0.5]（seek 到片尾直接 ended 是常见
+    /// “切线跳没了”）；seek 后校验实际位置，差 >4 秒重试最多 2 次，
+    /// 目标/实际都记日志。
     func seek(to seconds: Double) {
         guard seconds.isFinite, seconds >= 0 else { return }
+        var target = seconds
+        if duration > 1 {
+            target = min(target, max(0, duration - 0.5))
+        }
+        AppLog.log("[vlc] seek target=\(String(format: "%.1f", target)) from=\(String(format: "%.1f", currentTime)) dur=\(String(format: "%.1f", duration)) ctx=\(loadContext)")
         if mediaPlayer.isPlaying || mediaPlayer.state == .paused {
-            mediaPlayer.time = VLCTime(int: Int32(seconds * 1000))
+            applySeek(target, attempt: 0)
         } else {
-            pendingSeek = seconds
+            pendingSeek = target
+        }
+    }
+
+    private func applySeek(_ target: Double, attempt: Int) {
+        seekGeneration += 1
+        let generation = seekGeneration
+        let loadDate = lastLoadDate
+        mediaPlayer.time = VLCTime(int: Int32(target * 1000))
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await MainActor.run { [weak self] in
+                guard let self, self.seekGeneration == generation,
+                      self.lastLoadDate == loadDate, !self.isStoppedByUser
+                else { return }
+                let actual = self.currentTime
+                AppLog.log("[vlc] seek verify target=\(String(format: "%.1f", target)) actual=\(String(format: "%.1f", actual)) attempt=\(attempt) ctx=\(self.loadContext)")
+                if abs(actual - target) > 4, attempt < 2,
+                   self.mediaPlayer.isPlaying || self.mediaPlayer.state == .paused {
+                    self.applySeek(target, attempt: attempt + 1)
+                }
+            }
         }
     }
 
@@ -300,6 +470,13 @@ final class VLCPlayer: NSObject, ObservableObject {
         let videoSize = mediaPlayer.videoSize
         if videoSize != lastVideoSize {
             lastVideoSize = videoSize
+            if videoSize.width > 0, videoSize.height > 0 {
+                AppLog.log("[vlc] videoSize=\(Int(videoSize.width))x\(Int(videoSize.height)) ctx=\(loadContext)")
+                if !firstFrameLogged {
+                    firstFrameLogged = true
+                    AppLog.log("[vlc] first-frame t=\(String(format: "%.1f", currentTime)) ctx=\(loadContext)")
+                }
+            }
             applyVideoRatio()
         }
     }
@@ -320,16 +497,33 @@ extension VLCPlayer: VLCMediaPlayerDelegate {
     }
 
     private func handleStateChange() {
+        let stateName = "\(mediaPlayer.state.rawValue)"
+        if stateName != lastStateName {
+            AppLog.log("[vlc] state \(lastStateName)->\(stateName) t=\(String(format: "%.1f", currentTime)) ctx=\(loadContext)")
+            lastStateName = stateName
+        }
         switch mediaPlayer.state {
         case .playing:
+            // 已离开详情页停播，迟到的起播直接再停，不出声。
+            if isStoppedByUser {
+                mediaPlayer.stop()
+                return
+            }
             // 在后台才起播成功（进后台时还在缓冲）：立刻停住，不在后台出声。
             if UIApplication.shared.applicationState == .background {
                 mediaPlayer.pause()
                 return
             }
-            isPlaying = true
+            hasPlayedCurrentMedia = true
+            if !isPlaying { isPlaying = true }
             isBuffering = false
-            errorMessage = nil
+            isPaused = false
+            if errorMessage != nil { errorMessage = nil }
+            lastErrorSource = nil
+            if !firstFrameLogged, mediaPlayer.videoSize.width > 0 {
+                firstFrameLogged = true
+                AppLog.log("[vlc] first-frame t=\(String(format: "%.1f", currentTime)) ctx=\(loadContext)")
+            }
             // 注意：局部常量不能叫 seek，会遮住同名方法 seek(to:)。
             if let pending = pendingSeek {
                 pendingSeek = nil
@@ -337,24 +531,33 @@ extension VLCPlayer: VLCMediaPlayerDelegate {
             }
             mediaPlayer.rate = Float(playbackSpeed)
         case .paused:
-            isPlaying = false
+            if isPlaying { isPlaying = false }
             isBuffering = false
+            isPaused = true
         case .buffering:
             isBuffering = true
         case .opening, .esAdded:
             isBuffering = true
         case .stopped:
-            isPlaying = false
+            if isPlaying { isPlaying = false }
             isBuffering = false
+            // 从没进过播放就停了（拉不到流的典型表现）：对外报失败，
+            // 否则上层以为只是停了，换线/报错都触发不了。
+            // load 后 1 秒内的停不算（切源瞬间的状态抖动）。
+            if !isStoppedByUser, !hasPlayedCurrentMedia, errorMessage == nil,
+                Date().timeIntervalSince(lastLoadDate) > 1
+            {
+                setError("视频加载失败", source: "stopped-no-play")
+            }
         case .ended:
-            isPlaying = false
+            if isPlaying { isPlaying = false }
             isBuffering = false
             onEnded?()
         case .error:
-            isPlaying = false
+            if isPlaying { isPlaying = false }
             isBuffering = false
-            if errorMessage == nil {
-                errorMessage = "视频加载失败"
+            if !isStoppedByUser, errorMessage == nil {
+                setError("视频加载失败", source: "error-state")
             }
         @unknown default:
             break
