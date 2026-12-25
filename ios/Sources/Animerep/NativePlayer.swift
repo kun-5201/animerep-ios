@@ -57,15 +57,26 @@ enum PlayerRatio: String, CaseIterable {
 
 // MARK: - 进度条（播放/暂停 + 时间 + 可拖动 seek，竖屏/横屏/轮播播放器共用）
 
-/// 可拖动的进度滑杆（只有滑杆本身）：拖动时只改本地 scrubValue（不跟播放进度打架），
-/// 松手才 seek。横屏底部栏与竖屏控制条共用这一份 seek 逻辑。
-/// v1.0.7：只订阅进度对象（PlaybackProgress）——0.25 秒进度只刷这个滑杆，
+/// 可拖动的进度条（只有条本身）：拖动时只改本地 scrubValue
+/// （不跟播放进度打架），松手才 seek。横屏底部栏与竖屏控制条
+/// 共用这一份 seek 逻辑。
+/// v1.0.7：只订阅进度对象（PlaybackProgress）——进度只刷这一条，
 /// 不带动整个播放器重算；seek 操作仍走 player。
+/// v1.0.45 改自绘三段轨道（已播白 / 已缓存半透白 / 未缓存暗）
+/// 并治 seek 风暴：旧版 SwiftUI Slider 的 Binding
+/// get=currentTime、range 0...max(duration,1)，切线 load 时长
+/// 归零/卡缓冲时滑块回弹，onEditingChanged(false) 反复触发
+/// seek scrubValue=0（2026-12-25 日志 2 秒 132 条 seek 到 0，
+/// 主线程卡死 10.1 秒）。自绘后：只有真拖动（手势开始记起点，
+/// 松手时移动 >0.5 秒）才 seek 一次；时长还没读到（<=1）不
+/// 响应拖动，不再误触覆盖 pendingSeek。已缓存段是估算值
+/// （见 PlaybackProgress.bufferedEnd 注释），不编假精确。
 struct SeekSlider: View {
     @ObservedObject private var progress: PlaybackProgress
     private let player: VLCPlayer
     @State private var isScrubbing = false
     @State private var scrubValue: Double = 0
+    @State private var scrubStartValue: Double = 0
 
     init(player: VLCPlayer) {
         self.player = player
@@ -73,23 +84,98 @@ struct SeekSlider: View {
     }
 
     var body: some View {
-        Slider(
-            value: Binding(
-                get: { isScrubbing ? scrubValue : progress.currentTime },
-                set: { scrubValue = $0 }
-            ),
-            in: 0...max(progress.duration, 1),
-            onEditingChanged: { editing in
-                if editing {
-                    isScrubbing = true
-                    scrubValue = progress.currentTime
-                } else {
-                    isScrubbing = false
-                    player.seek(to: scrubValue)
-                }
+        GeometryReader { geometry in
+            let width = max(geometry.size.width, 1)
+            let duration = progress.duration
+            let displayTime = isScrubbing ? scrubValue : progress.currentTime
+            let playedFraction = duration > 1
+                ? min(max(displayTime / duration, 0), 1) : 0
+            let bufferedFraction = duration > 1
+                ? min(max(progress.bufferedEnd / duration, playedFraction), 1) : 0
+            ZStack(alignment: .leading) {
+                // 未缓存段（底轨）。
+                Capsule()
+                    .fill(Color.white.opacity(0.28))
+                    .frame(width: width, height: 4)
+                // 已缓存段（估算，区别于已播段）。
+                Capsule()
+                    .fill(Color.white.opacity(0.55))
+                    .frame(width: width * bufferedFraction, height: 4)
+                // 已播段。
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: width * playedFraction, height: 4)
+                // 滑块。
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 16, height: 16)
+                    .shadow(color: Color.black.opacity(0.35), radius: 2, y: 1)
+                    .offset(x: min(max(width * playedFraction - 8, 0), width - 16))
             }
-        )
-        .tint(.white)
+            .frame(width: width, height: 28)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard progress.duration > 1 else { return }
+                        if !isScrubbing {
+                            isScrubbing = true
+                            scrubStartValue = progress.currentTime
+                            scrubValue = progress.currentTime
+                        }
+                        let fraction = min(max(value.location.x / width, 0), 1)
+                        scrubValue = fraction * progress.duration
+                    }
+                    .onEnded { _ in
+                        guard isScrubbing else { return }
+                        isScrubbing = false
+                        // 真拖动（移动 >0.5 秒）才 seek；原地轻点
+                        // 滑块/误触不 seek，不再触发 seek 风暴。
+                        if abs(scrubValue - scrubStartValue) > 0.5 {
+                            player.seek(to: scrubValue)
+                        }
+                    }
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("播放进度")
+            .accessibilityValue(
+                "\(formatPlayerTime(displayTime)) / \(formatPlayerTime(duration))")
+        }
+        .frame(height: 28)
+    }
+}
+
+/// 中央缓冲提示（v1.0.45）：转圈 + 缓冲百分比/已缓存秒数
+/// （估算，带“约”）。只订阅进度对象，内嵌与全屏共用
+/// （PlayerView.playerArea 里挂一份），不带动全页重算。
+struct BufferingOverlayView: View {
+    @ObservedObject var progress: PlaybackProgress
+
+    var body: some View {
+        if progress.isBuffering {
+            VStack(spacing: 10) {
+                ProgressView()
+                    .progressViewStyle(.circular)
+                    .tint(.white)
+                Text(bufferingText)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white)
+                    .shadow(color: Color.black.opacity(0.8), radius: 3)
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    private var bufferingText: String {
+        let ahead = progress.bufferedAhead
+        if let percent = progress.bufferingPercent {
+            return ahead >= 0.5
+                ? "缓冲中 \(Int(percent))% · 已缓存约 \(Int(ahead.rounded())) 秒"
+                : "缓冲中 \(Int(percent))%"
+        }
+        return ahead >= 0.5
+            ? "缓冲中… 已缓存约 \(Int(ahead.rounded())) 秒"
+            : "缓冲中…"
     }
 }
 

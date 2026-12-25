@@ -25,21 +25,70 @@ import MobileVLCKit
 final class PlaybackProgress: ObservableObject {
     @Published private(set) var currentTime: Double = 0
     @Published private(set) var duration: Double = 0
+    /// 已缓存到的位置（秒，v1.0.45）：进度条三段里的中间段。
+    /// 注意是估算值——MobileVLCKit 3.7 公开头文件没有 buffering
+    /// percent delegate（4.0 才有），这里用 media statistics 的
+    /// readBytes 增量 ÷ 实测内容字节率估算（见 VLCPlayer.pollTime
+    /// 的 buffer-est 注释/日志），不编假精确值；估不出来时等于
+    /// currentTime（不显示假缓存段）。
+    @Published private(set) var bufferedEnd: Double = 0
+    /// 缓冲百分比 0–99（估算，见上）；nil = 估不出来，界面只显示
+    /// 已缓存秒数或“缓冲中…”，不编百分比。
+    @Published private(set) var bufferingPercent: Double?
+    /// 正在加载/缓冲（opening/buffering，或起播后进度停滞）：
+    /// 只有中央缓冲提示与进度条订阅它，全页不跟着重算。
+    @Published private(set) var isBuffering = false
 
-    /// 只有变化超过 0.05 秒才发布（暂停时同一数值反复写不再刷订阅者）。
-    func update(currentTime: Double, duration: Double) {
+    /// 已缓存领先参考位置的秒数（估算，>=0）：参考位置是
+    /// pendingSeek ?? currentTime，由轮询算好发布——pending 还没
+    /// 应用时 currentTime 是 0，拿 bufferedEnd-currentTime 会
+    /// 显示“已缓存 2423 秒”这种假数。
+    @Published private(set) var bufferedAhead: Double = 0
+
+    /// 只有变化超过阈值才发布（暂停时同一数值反复写不再刷订阅者）。
+    func update(
+        currentTime: Double, duration: Double,
+        bufferedEnd: Double, bufferedAhead: Double,
+        bufferingPercent: Double?, isBuffering: Bool
+    ) {
         if abs(currentTime - self.currentTime) > 0.05 {
             self.currentTime = currentTime
         }
         if abs(duration - self.duration) > 0.05 {
             self.duration = duration
         }
+        if abs(bufferedEnd - self.bufferedEnd) > 0.25 {
+            self.bufferedEnd = bufferedEnd
+        }
+        if abs(bufferedAhead - self.bufferedAhead) > 0.25 {
+            self.bufferedAhead = bufferedAhead
+        }
+        switch (bufferingPercent, self.bufferingPercent) {
+        case (nil, nil):
+            break
+        case let (new?, old?):
+            if abs(new - old) >= 1 { self.bufferingPercent = new }
+        default:
+            self.bufferingPercent = bufferingPercent
+        }
+        if isBuffering != self.isBuffering {
+            self.isBuffering = isBuffering
+        }
     }
 
-    /// 换源时强制归零（不受 0.05 阈值影响）。
+    /// 只改缓冲标志（状态变化时立刻反映，不等下一次轮询）。
+    func setBuffering(_ buffering: Bool) {
+        if buffering != isBuffering { isBuffering = buffering }
+    }
+
+    /// 换源时强制归零（不受阈值影响）。
     func reset() {
         currentTime = 0
         duration = 0
+        bufferedEnd = 0
+        bufferedAhead = 0
+        bufferingPercent = nil
+        isBuffering = true
     }
 }
 
@@ -63,13 +112,48 @@ final class VLCPlayer: NSObject, ObservableObject {
     /// 错误来源（invalid-url/load-timeout/stopped-no-play/error-state）：
     /// 界面文案不变，日志/上层据此区分死因，不再一律“加载失败”。
     private(set) var lastErrorSource: String?
-    /// 有效播放位置：还没起播时 pendingSeek 就是目标位置，
-    /// 切线保进度读它而不是 0（M4）。
-    var effectivePosition: Double { pendingSeek ?? currentTime }
+    /// 有效播放位置（切线/回落保进度读它，M4 + v1.0.45）：
+    /// pendingSeek 还在就用它；pending 已应用但 currentTime 还没
+    /// 真正推进（seek 后卡缓冲、time 掉回 0）时用 resumePosition
+    /// 兜底——旧版 pendingSeek 一清、currentTime 又是 0.1，回落
+    /// 就把 2423/10 秒的进度丢成 0.1（2026-12-25 日志）。
+    var effectivePosition: Double {
+        if let pendingSeek { return pendingSeek }
+        if currentTime > 0.5 { return max(currentTime, resumePosition) }
+        return resumePosition
+    }
+    /// 本次 load 的起始位置与最后有效位置：load 时记起始，
+    /// 用户 seek 时记目标，轮询只往上抬（进度真推进了才抬，
+    /// 缓冲中 time 掉回 0 不往下拉）。切集 load 会重记，不跨集残留。
+    private var resumePosition: Double = 0
+    private var loadStartPosition: Double = 0
+    private var maxPositionSinceLoad: Double = 0
+    /// 本次 load 出过画面没有（videoSize>0）：起播判死/成功清 prev
+    /// 都要它，光 time 跳变/空转不算播起来了。
+    var hasFirstFrame: Bool { firstFrameLogged }
     private var lastStateName = "none"
     private var firstFrameLogged = false
     private var seekGeneration = 0
     private var loadContext = ""
+    // seek 防抖（v1.0.45，治 seek 风暴）：同目标 1 秒内重复忽略，
+    // 任意两次接受的 seek 至少间隔 0.35 秒；被忽略的只计数，
+    // 下一次接受时汇总记一条日志，不再一条 seek 一条日志刷屏。
+    private var lastSeekTarget: Double?
+    private var lastSeekDate = Date.distantPast
+    private var suppressedSeekCount = 0
+    // 缓存估算状态（buffer-est，见 pollTime）：锚点 = 上次
+    // load/seek 的目标位置与当时的 readBytes；内容字节率靠
+    // demuxReadBytes 增量 ÷ 进度增量实测（EMA）。
+    private var bufferAnchorTime: Double = 0
+    private var bufferAnchorRead: UInt32?
+    private var contentBytesPerSecond: Double?
+    private var lastDemuxRead: UInt32?
+    private var lastPollPosition: Double = 0
+    private var bufferedEndEstimate: Double = 0
+    private var lastBufferLogDate = Date.distantPast
+    /// 进度最后一次真推进的时刻（停滞缓冲判定用）。
+    private var lastAdvanceDate = Date()
+    private var lastAdvancePosition: Double = 0
 
     /// 当前倍速（0.5–2.0）。play 时按它起播；暂停时只记下来。
     var playbackSpeed: Double = 1.0
@@ -149,6 +233,10 @@ final class VLCPlayer: NSObject, ObservableObject {
         mediaPlayer.stop()
         mediaPlayer.media = nil
         pendingSeek = nil
+        resumePosition = 0
+        loadStartPosition = 0
+        maxPositionSinceLoad = 0
+        progress.setBuffering(false)
         hasPlayedCurrentMedia = false
         lastLoadDate = Date()
         if isPlaying { isPlaying = false }
@@ -184,6 +272,24 @@ final class VLCPlayer: NSObject, ObservableObject {
         lastLoadDate = Date()
         let clampedStart = startTime.isFinite ? max(0, startTime) : 0
         pendingSeek = clampedStart > 0 ? clampedStart : nil
+        // 回落保进度锚点：起始位置记死，pending 应用后 currentTime
+        // 还没推进时 effectivePosition 靠它兜底（v1.0.45）。
+        resumePosition = clampedStart
+        loadStartPosition = clampedStart
+        maxPositionSinceLoad = clampedStart
+        lastAdvanceDate = Date()
+        lastAdvancePosition = clampedStart
+        // 新媒体：seek 防抖与缓存估算锚点重置（字节率是上一条线
+        // 的，不带过来；锚点 readBytes 等新媒体首个轮询再定）。
+        lastSeekTarget = nil
+        suppressedSeekCount = 0
+        bufferAnchorTime = clampedStart
+        bufferAnchorRead = nil
+        contentBytesPerSecond = nil
+        lastDemuxRead = nil
+        lastPollPosition = 0
+        bufferedEndEstimate = clampedStart
+        if startPaused { progress.setBuffering(false) }
         let media = VLCMedia(url: url)
         for (key, value) in headers {
             switch key.lowercased() {
@@ -217,10 +323,13 @@ final class VLCPlayer: NSObject, ObservableObject {
         }
         mediaPlayer.rate = Float(playbackSpeed)
         AppLog.log("[vlc] load part=\(part) source=\(source) pos=\(String(format: "%.1f", clampedStart)) host=\(url.host ?? "-") timeout=\(Int(timeout))s paused=\(startPaused)")
-        // 起播超时（按进度判，不看状态标志）：timeout 秒进度还 ≤0.5 秒
-        // 就报加载失败。旧版要求“没进过播放且还在缓冲”，VLC 报了
-        // .playing 但画面/进度不动时永远不报错，黑屏转圈不换线。
-        // 4K 线起播慢（清单+首分片大），调用方传 30 秒，别 15 秒误杀。
+        // 起播超时（按推进量判，v1.0.45）：旧版只看 currentTime<=0.5，
+        // seek 到远处起播时 time 一跳到 2423.7 就永远不超时——画面
+        // 没出、卡在缓冲也判不了死（2026-12-25 洛雪 4K 日志）。
+        // 现在看相对起始位置的推进量 + 首帧：出帧且推进>=1 秒，
+        // 或推进>=15 秒（纯音频/首帧日志漏记兜底），才算起播成功；
+        // 否则 timeout 秒报失败走回落（回落位置 effectivePosition
+        // 保起始进度）。4K 线起播慢，调用方传 30 秒，别 15 秒误杀。
         // 用户暂停/退后台不报。换源会改 lastLoadDate，旧定时器作废。
         let loadDate = lastLoadDate
         Task { [weak self] in
@@ -230,9 +339,14 @@ final class VLCPlayer: NSObject, ObservableObject {
                       !self.isStoppedByUser, !self.isPaused,
                       UIApplication.shared.applicationState == .active,
                       self.errorMessage == nil,
-                      self.currentTime <= 0.5
+                      self.mediaPlayer.state != .ended,
+                      self.mediaPlayer.state != .stopped
                 else { return }
-                AppLog.log("[vlc] load timeout \(Int(timeout))s t=\(String(format: "%.1f", self.currentTime)) host=\(url.host ?? "-") ctx=\(self.loadContext)")
+                let advanced = self.maxPositionSinceLoad - self.loadStartPosition
+                let started = (self.firstFrameLogged && advanced >= 1)
+                    || advanced >= 15
+                guard !started else { return }
+                AppLog.log("[vlc] load timeout \(Int(timeout))s t=\(String(format: "%.1f", self.currentTime)) start=\(String(format: "%.1f", self.loadStartPosition)) advanced=\(String(format: "%.1f", advanced)) firstFrame=\(self.firstFrameLogged) state=\(self.mediaPlayer.state.rawValue) host=\(url.host ?? "-") ctx=\(self.loadContext)")
                 self.setError("视频加载失败", source: "load-timeout")
             }
         }
@@ -240,6 +354,7 @@ final class VLCPlayer: NSObject, ObservableObject {
 
     func pause() {
         isPaused = true
+        progress.setBuffering(false)
         mediaPlayer.pause()
     }
 
@@ -251,6 +366,10 @@ final class VLCPlayer: NSObject, ObservableObject {
         mediaPlayer.stop()
         mediaPlayer.media = nil
         pendingSeek = nil
+        resumePosition = 0
+        loadStartPosition = 0
+        maxPositionSinceLoad = 0
+        progress.setBuffering(false)
         hasPlayedCurrentMedia = false
         lastLoadDate = Date()
         if isPlaying { isPlaying = false }
@@ -282,17 +401,72 @@ final class VLCPlayer: NSObject, ObservableObject {
     /// M4：目标钳制到 [0, 时长-0.5]（seek 到片尾直接 ended 是常见
     /// “切线跳没了”）；seek 后校验实际位置，差 >4 秒重试最多 2 次，
     /// 目标/实际都记日志。
+    /// v1.0.45 防 seek 风暴（2026-12-25 日志：2 秒 132 条
+    /// seek target=0.0 from=2423.7，随后主线程卡死 10.1 秒）：
+    /// ① 时长还没读到（<=1）且没在播时，外部 seek 一律忽略——
+    /// 那是进度条在 load 归零瞬间被误触的假 seek，旧版它把
+    /// pendingSeek=10 覆盖成 0.1，回落进度全丢；
+    /// ② 同目标 1 秒内重复忽略；③ 接受的 seek 间隔至少 0.35 秒。
+    /// 被忽略的只计数+节流日志，不再一条一条刷。
     func seek(to seconds: Double) {
+        seekInternal(to: seconds, isPendingApply: false)
+    }
+
+    private func seekInternal(to seconds: Double, isPendingApply: Bool) {
         guard seconds.isFinite, seconds >= 0 else { return }
         var target = seconds
         if duration > 1 {
             target = min(target, max(0, duration - 0.5))
         }
-        AppLog.log("[vlc] seek target=\(String(format: "%.1f", target)) from=\(String(format: "%.1f", currentTime)) dur=\(String(format: "%.1f", duration)) ctx=\(loadContext)")
+        if !isPendingApply {
+            if duration <= 1, !mediaPlayer.isPlaying,
+               mediaPlayer.state != .paused {
+                noteSuppressedSeek(target: target, reason: "duration-unknown")
+                return
+            }
+            let now = Date()
+            let sinceLast = now.timeIntervalSince(lastSeekDate)
+            if let lastSeekTarget, abs(target - lastSeekTarget) < 0.5,
+               sinceLast < 1 {
+                noteSuppressedSeek(target: target, reason: "same-target")
+                return
+            }
+            if sinceLast < 0.35 {
+                noteSuppressedSeek(target: target, reason: "rate-limit")
+                return
+            }
+        }
+        lastSeekTarget = target
+        lastSeekDate = Date()
+        let suppressed = suppressedSeekCount
+        suppressedSeekCount = 0
+        AppLog.log("[vlc] seek target=\(String(format: "%.1f", target)) from=\(String(format: "%.1f", currentTime)) dur=\(String(format: "%.1f", duration)) suppressed=\(suppressed) ctx=\(loadContext)")
+        // 保进度锚点跟到目标：seek 后卡缓冲/回落都从这里续。
+        resumePosition = target
+        if !hasPlayedCurrentMedia {
+            // 起播前 seek 改了起始位置：超时判定的推进量从新目标算，
+            // 不然 maxPosition 跳到目标就假装推进了几千秒。
+            loadStartPosition = target
+            maxPositionSinceLoad = target
+        }
+        lastAdvanceDate = Date()
+        lastAdvancePosition = target
+        // 缓存估算锚点重置到目标（旧位置的已下载量不算新位置的）。
+        bufferAnchorTime = target
+        bufferAnchorRead = nil
+        bufferedEndEstimate = target
         if mediaPlayer.isPlaying || mediaPlayer.state == .paused {
             applySeek(target, attempt: 0)
         } else {
             pendingSeek = target
+        }
+    }
+
+    /// 被防抖忽略的 seek：计数，首条与每 50 条记一条日志。
+    private func noteSuppressedSeek(target: Double, reason: String) {
+        suppressedSeekCount += 1
+        if suppressedSeekCount == 1 || suppressedSeekCount % 50 == 0 {
+            AppLog.log("[vlc] seek suppressed target=\(String(format: "%.1f", target)) reason=\(reason) count=\(suppressedSeekCount) ctx=\(loadContext)")
         }
     }
 
@@ -454,6 +628,7 @@ final class VLCPlayer: NSObject, ObservableObject {
         // time / length 在 Swift 里是非可选 VLCTime（不是可选，别加 ?）。
         let ms = mediaPlayer.time.intValue
         let seconds = Double(ms) / 1000
+        let validSeconds = seconds.isFinite && seconds >= 0
         var newDuration = progress.duration
         if let length = mediaPlayer.media?.length.intValue, length > 0 {
             newDuration = Double(length) / 1000
@@ -461,11 +636,58 @@ final class VLCPlayer: NSObject, ObservableObject {
             // 媒体时长还没读到时，用 当前时间 / 播放进度 推算。
             newDuration = progress.currentTime / Double(mediaPlayer.position)
         }
-        // 只写进度对象（带 0.05 秒变化阈值）：进度条/时间文字才订阅它，
-        // PlayerView 全页不再跟着每 0.25 秒重算。
-        progress.update(
-            currentTime: (seconds.isFinite && seconds >= 0) ? seconds : progress.currentTime,
+        // 保进度锚点只往上抬：进度真推进了才抬 resumePosition，
+        // 缓冲中 time 掉回 0 不往下拉（回落靠它兜底，v1.0.45）。
+        if validSeconds {
+            if seconds > maxPositionSinceLoad {
+                maxPositionSinceLoad = seconds
+            }
+            if seconds > resumePosition,
+               mediaPlayer.isPlaying || mediaPlayer.state == .paused {
+                resumePosition = seconds
+            }
+            if seconds > lastAdvancePosition + 0.1 {
+                lastAdvancePosition = seconds
+                lastAdvanceDate = Date()
+            } else if seconds < lastAdvancePosition - 2 {
+                // seek/缓冲重置让 time 掉回去：推进基准跟着掉，
+                // 但 lastAdvanceDate 不刷新，停滞判定照常计时。
+                lastAdvancePosition = seconds
+            }
+        }
+        let referencePosition = pendingSeek
+            ?? (validSeconds ? seconds : progress.currentTime)
+        updateBufferEstimate(
+            referencePosition: referencePosition,
+            position: validSeconds ? seconds : nil,
             duration: newDuration)
+        // 缓冲判定：opening/buffering、还没起播的加载期、或起播后
+        // 进度停滞 >=2.5 秒（seek 后卡缓冲 time 不动那种）。
+        // 暂停/报错/播完不算缓冲（中央提示不跟播放键打架）。
+        let state = mediaPlayer.state
+        let stalled = state == .playing
+            && Date().timeIntervalSince(lastAdvanceDate) >= 2.5
+        let buffering = !isPaused && !isStoppedByUser
+            && errorMessage == nil && mediaPlayer.media != nil
+            && state != .ended && state != .error
+            && (state == .opening || state == .buffering || stalled
+                || !hasPlayedCurrentMedia)
+        let ahead = max(0, bufferedEndEstimate - referencePosition)
+        // 百分比是估算：已缓存秒数 ÷ network-caching 目标 6 秒，
+        // 封顶 99（真播起来才消失）；字节率还没实测出来时 nil，
+        // 界面只显示已缓存秒数/“缓冲中…”，不编百分比。
+        let percent: Double? = (buffering && contentBytesPerSecond != nil)
+            ? min(99, ahead / 6 * 100) : nil
+        // 只写进度对象（带变化阈值）：进度条/时间/缓冲提示才订阅它，
+        // PlayerView 全页不再跟着每 0.5 秒重算。
+        progress.update(
+            currentTime: validSeconds ? seconds : progress.currentTime,
+            duration: newDuration,
+            bufferedEnd: newDuration > 0
+                ? min(bufferedEndEstimate, newDuration) : bufferedEndEstimate,
+            bufferedAhead: ahead,
+            bufferingPercent: percent,
+            isBuffering: buffering)
         // 视频尺寸起播后才有、换集换画质会变：变了就按当前比例重排画面。
         let videoSize = mediaPlayer.videoSize
         if videoSize != lastVideoSize {
@@ -478,6 +700,81 @@ final class VLCPlayer: NSObject, ObservableObject {
                 }
             }
             applyVideoRatio()
+        }
+    }
+
+    /// 缓存进度估算（buffer-est，v1.0.45）：MobileVLCKit 3.7 公开
+    /// 头文件没有 buffering percent delegate（4.0 才有），只能用
+    /// VLCMedia.statistics（readBytes/demuxReadBytes/inputBitrate/
+    /// demuxBitrate，const int/float）估算：
+    /// 已下载媒体秒数 ≈ (readBytes - 锚点readBytes) ÷ 内容字节率，
+    /// bufferedEnd ≈ 锚点位置 + 已下载秒数。内容字节率靠播放中
+    /// demuxReadBytes 增量 ÷ 进度增量实测（EMA），没实测出来前
+    /// 先用 demuxBitrate 播种（量级不对会被实测样本很快纠正）。
+    /// readBytes 是 32 位 int、大文件会溢出，用 UInt32 回绕差。
+    /// 估不出来（无统计/无字节率）时 bufferedEnd 只贴着当前位置，
+    /// 不显示假缓存段。日志带 buffer-est 标记 + 原始统计值，
+    /// 真机日志可据此校准，不是真值。
+    private func updateBufferEstimate(
+        referencePosition: Double, position: Double?, duration: Double
+    ) {
+        guard let stats = mediaPlayer.media?.statistics else {
+            bufferedEndEstimate = max(bufferedEndEstimate, referencePosition)
+            return
+        }
+        let read = UInt32(bitPattern: stats.readBytes)
+        let demux = UInt32(bitPattern: stats.demuxReadBytes)
+        // 内容字节率实测：播放中 demux 消费字节 ÷ 推进秒数。
+        if let lastDemuxRead, let position, mediaPlayer.isPlaying {
+            let positionDelta = position - lastPollPosition
+            let demuxDelta = Double(demux &- lastDemuxRead)
+            if positionDelta > 0.05, positionDelta < 2, demuxDelta > 0 {
+                let sample = demuxDelta / positionDelta
+                if sample > 10_000, sample < 20_000_000 {
+                    if let current = contentBytesPerSecond {
+                        contentBytesPerSecond = current * 0.7 + sample * 0.3
+                    } else {
+                        contentBytesPerSecond = sample
+                    }
+                }
+            }
+        }
+        lastDemuxRead = demux
+        if let position { lastPollPosition = position }
+        // 还没实测样本时用 demuxBitrate 播种（估算，见上）。
+        if contentBytesPerSecond == nil {
+            let seed = Double(stats.demuxBitrate)
+            if seed > 10_000, seed < 20_000_000 {
+                contentBytesPerSecond = seed
+            }
+        }
+        if bufferAnchorRead == nil, read > 0 || demux > 0 {
+            bufferAnchorRead = read
+        }
+        if let anchor = bufferAnchorRead,
+           let bytesPerSecond = contentBytesPerSecond, bytesPerSecond > 0 {
+            let downloadedSeconds = Double(read &- anchor) / bytesPerSecond
+            if downloadedSeconds >= 0, downloadedSeconds < 3600 {
+                var end = bufferAnchorTime + downloadedSeconds
+                // network-caching 目标 6 秒，HLS 分片再大也有限；
+                // 估出领先 >120 秒多半是字节率低估，封顶防假满格。
+                end = min(end, referencePosition + 120)
+                if duration > 0 { end = min(end, duration) }
+                end = max(end, referencePosition)
+                // 同一锚点内只往前走（分片突发下载的估算抖动不回退）。
+                bufferedEndEstimate = max(bufferedEndEstimate, end)
+            }
+        }
+        if bufferedEndEstimate < referencePosition {
+            bufferedEndEstimate = referencePosition
+        }
+        // 缓冲中每 5 秒记一条估算日志（节流，不刷屏）。
+        let state = mediaPlayer.state
+        if (state == .buffering || state == .opening || !hasPlayedCurrentMedia),
+           !isPaused, errorMessage == nil,
+           Date().timeIntervalSince(lastBufferLogDate) >= 5 {
+            lastBufferLogDate = Date()
+            AppLog.log("[vlc] buffer-est ahead=\(String(format: "%.1f", max(0, bufferedEndEstimate - referencePosition)))s readBytes=\(stats.readBytes) demuxReadBytes=\(stats.demuxReadBytes) inputBitrate=\(String(format: "%.0f", Double(stats.inputBitrate))) demuxBitrate=\(String(format: "%.0f", Double(stats.demuxBitrate))) bps=\(contentBytesPerSecond.map { String(format: "%.0f", $0) } ?? "nil") state=\(state.rawValue) t=\(String(format: "%.1f", referencePosition)) ctx=\(loadContext)")
         }
     }
 
@@ -517,6 +814,7 @@ extension VLCPlayer: VLCMediaPlayerDelegate {
             hasPlayedCurrentMedia = true
             if !isPlaying { isPlaying = true }
             isBuffering = false
+            progress.setBuffering(false)
             isPaused = false
             if errorMessage != nil { errorMessage = nil }
             lastErrorSource = nil
@@ -527,17 +825,26 @@ extension VLCPlayer: VLCMediaPlayerDelegate {
             // 注意：局部常量不能叫 seek，会遮住同名方法 seek(to:)。
             if let pending = pendingSeek {
                 pendingSeek = nil
-                seek(to: pending)
+                // 内部应用 pending：时长可能还没读到、防抖也别误杀，
+                // 走内部通道；resumePosition 已在 load/seek 时记好，
+                // pending 清掉后 effectivePosition 靠它兜底不丢进度。
+                seekInternal(to: pending, isPendingApply: true)
             }
             mediaPlayer.rate = Float(playbackSpeed)
         case .paused:
             if isPlaying { isPlaying = false }
             isBuffering = false
+            progress.setBuffering(false)
             isPaused = true
         case .buffering:
             isBuffering = true
+            if !isPaused { progress.setBuffering(true) }
         case .opening, .esAdded:
             isBuffering = true
+            // esAdded 是起播后瞬时状态，不闪缓冲提示；opening 才显示。
+            if mediaPlayer.state == .opening, !isPaused {
+                progress.setBuffering(true)
+            }
         case .stopped:
             if isPlaying { isPlaying = false }
             isBuffering = false
@@ -552,10 +859,12 @@ extension VLCPlayer: VLCMediaPlayerDelegate {
         case .ended:
             if isPlaying { isPlaying = false }
             isBuffering = false
+            progress.setBuffering(false)
             onEnded?()
         case .error:
             if isPlaying { isPlaying = false }
             isBuffering = false
+            progress.setBuffering(false)
             if !isStoppedByUser, errorMessage == nil {
                 setError("视频加载失败", source: "error-state")
             }

@@ -332,6 +332,10 @@ final class PlayerSession: ObservableObject {
     }
     private var pendingMergeOptions: [String: PendingMerge] = [:]
     private var panelFlushScheduled = false
+    /// merge flush 日志节流（v1.0.45）：探查期每条路线到货都 flush
+    /// 一次，旧版一条 flush 一条带全 panel 列表的长日志刷屏；
+    /// 现在 2 秒最多一条、只记 count（发布逻辑不变）。
+    private var lastMergeFlushLogDate = Date.distantPast
     private func schedulePanelFlush() {
         guard !panelFlushScheduled else { return }
         panelFlushScheduled = true
@@ -379,7 +383,10 @@ final class PlayerSession: ObservableObject {
         directQualityOptions = options.sorted {
             QualityLadder.rank(of: $0.id) < QualityLadder.rank(of: $1.id)
         }
-        ladderLog("merge flush count=\(incoming.count) panel=\(directQualityOptions.map(\.id).joined(separator: ","))")
+        if Date().timeIntervalSince(lastMergeFlushLogDate) >= 2 {
+            lastMergeFlushLogDate = Date()
+            ladderLog("merge flush count=\(incoming.count) panelCount=\(directQualityOptions.count)")
+        }
         // v1.0.43：大小计算不在探查时抢带宽（12 条路线逐条拉清单
         // 与播放分片抢网是卡顿来源之一），打开选线面板才算。
     }
@@ -1628,7 +1635,11 @@ final class PlayerSession: ObservableObject {
                         AppLog.log("[player] stall recovered part=\(part) t=\(String(format: "%.1f", now))")
                     }
                 }
-                if !successCleared, maxTime > startPosition + 3 {
+                // 成功清 prev 要出帧+推进：光 time 空转跳变（seek 后
+                // 卡缓冲 time 贴着目标/慢慢爬）不算播起来，清了 prev
+                // 回落就没原线了（v1.0.45）。
+                if !successCleared, maxTime > startPosition + 3,
+                   self.player.hasFirstFrame {
                     successCleared = true
                     if self.previousManualOption != nil
                         || self.previousManualAnime != nil {
@@ -1639,9 +1650,13 @@ final class PlayerSession: ObservableObject {
                 }
                 let stalled = Date().timeIntervalSince(lastAdvance)
                 let advanced = maxTime - startPosition
-                // 起播判死：还没真正播起来（推进 <3 秒）。
-                if advanced < 3, activeSeconds >= deadAfter {
-                    AppLog.log("[player] stall dead-start part=\(part) source=\(self.juziCurrentSource ?? self.selectedQuality?.routeName ?? "-") maxTime=\(String(format: "%.1f", maxTime)) start=\(String(format: "%.1f", startPosition)) active=\(Int(activeSeconds))s is4K=\(is4K)")
+                // 起播判死：还没真正播起来——推进 <3 秒，或一直没
+                // 出帧（seek 到远处 time 跳过去了但画面没出、卡缓冲，
+                // 旧版只看推进，time 空转爬过 3 秒就逃过判死，
+                // 2026-12-25 洛雪 4K pos=2423.7 日志，v1.0.45 修）。
+                if (advanced < 3 || !self.player.hasFirstFrame),
+                   activeSeconds >= deadAfter {
+                    AppLog.log("[player] stall dead-start part=\(part) source=\(self.juziCurrentSource ?? self.selectedQuality?.routeName ?? "-") maxTime=\(String(format: "%.1f", maxTime)) start=\(String(format: "%.1f", startPosition)) active=\(Int(activeSeconds))s is4K=\(is4K) firstFrame=\(self.player.hasFirstFrame) pos=\(String(format: "%.1f", self.player.effectivePosition))")
                     self.stallMessage = "当前线路加载失败，正在切换…"
                     if self.isDirectMode {
                         await self.retryDirectLine()
@@ -2065,6 +2080,13 @@ struct PlayerView: View {
                 landscapeControls
             } else {
                 portraitControls
+            }
+            // 中央缓冲提示（v1.0.45）：转圈下显示缓冲百分比/
+            // 已缓存秒数（估算）；只订阅进度对象，内嵌/全屏都显示，
+            // 不带动全页重算。报错/解析中不叠（各有自己的提示）。
+            if session.hasStarted, !session.isResolving,
+               session.errorMessage == nil, player.errorMessage == nil {
+                BufferingOverlayView(progress: player.progress)
             }
             // 全程停滞提示横幅（H4）：不挡手势，进度恢复自动消失。
             if let stall = session.stallMessage, session.errorMessage == nil {
