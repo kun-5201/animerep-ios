@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 直播：3 条已验活直播源硬编码进软件（2026-12-25 复测列表 + 频道
+/// 直播：15 条已验活直播源（2026-12-26 夸克 lives 32 条复测保留）硬编码进软件（2026-12-25 复测列表 + 频道
 /// 样本活，见 deadman2-ios/QUARK_RETEST.md 第六节），不靠外部
 /// TVBox 配置拉取、没有填配置的入口。频道表是 txt/m3u，拉下来
 /// 解析成分组 + 频道，点频道走现有 VLC 播放（VLCPlayer +
@@ -8,9 +8,20 @@ import SwiftUI
 struct LiveView: View {
     /// 内置直播源（名字 + 频道表地址），写死，不拉外部配置。
     private static let builtInLiveSources: [(name: String, url: String)] = [
-        ("zbds", "https://live.zbds.top/tv/iptv4.txt"),
-        ("Kimentanm",
-         "https://ghproxy.net/https://raw.githubusercontent.com/Kimentanm/aptv/master/m3u/iptv.m3u"),
+        ("虎牙一起看", "https://sub.ottiptv.cc/huyayqk.m3u"),
+        ("YY轮播", "https://sub.ottiptv.cc/yylunbo.m3u"),
+        ("epg.pw", "https://epg.pw/test_channels.m3u"),
+        ("中文", "https://iptv-org.github.io/iptv/languages/zho.m3u"),
+        ("Kimentanm", "https://down.nigx.cn/raw.githubusercontent.com/Kimentanm/aptv/master/m3u/iptv.m3u"),
+        ("综合直播", "http://193.123.86.190:14888/TV/iptv.php"),
+        ("斗鱼一起看", "https://sub.ottiptv.cc/douyuyqk.m3u"),
+        ("平台直播", "http://118.89.172.248:8025/jar/zb.php"),
+        ("B站直播", "https://sub.ottiptv.cc/bililive.m3u"),
+        ("zbds", "https://live.zbds.top/tv/iptv4.m3u"),
+        ("电视狗", "https://zb.7778.uk/starlink.m3u"),
+        ("cntv", "https://peterhchina.github.io/iptv/CNTV-V4.m3u"),
+        ("Supprise", "http://gh-proxy.org/raw.githubusercontent.com/Supprise0901/TVBox_live/main/live.txt"),
+        ("Guovin", "https://cdn.jsdelivr.net/gh/Guovin/iptv-api@gd/output/result.m3u"),
         ("24live", "https://urlzf.zone.id/iptv-api/output/user_result.m3u"),
     ]
 
@@ -147,21 +158,33 @@ struct LiveView: View {
         }
     }
 
-    /// 拉 3 条内置源的频道表并合并（同名同址去重）；单条拉不到
-    /// 只丢那条，3 条全拉不到才报错，不编频道。
+    /// 拉 15 条内置源的频道表并合并（同名同址去重）；单条拉不到
+    /// 只丢那条，全拉不到才报错，不编频道。
     private func load() async {
         guard channels.isEmpty, !isLoading else { return }
         isLoading = true
         errorMessage = nil
         var all: [LiveChannel] = []
         var seen = Set<String>()
-        for source in Self.builtInLiveSources {
-            guard let loaded = try? await LiveListLoader.load(urlString: source.url)
-            else {
-                AppLog.log("[live] source=\(source.name) load failed")
+        // 15 条源并行拉表，单条失败只丢那条。
+        let loadedLists = await withTaskGroup(
+            of: (String, [LiveChannel]?).self
+        ) { group in
+            for source in Self.builtInLiveSources {
+                group.addTask {
+                    (source.name, try? await LiveListLoader.load(urlString: source.url))
+                }
+            }
+            var results: [(String, [LiveChannel]?)] = []
+            for await result in group { results.append(result) }
+            return results
+        }
+        for (name, loaded) in loadedLists {
+            guard let loaded else {
+                AppLog.log("[live] source=\(name) load failed")
                 continue
             }
-            AppLog.log("[live] source=\(source.name) channels=\(loaded.count)")
+            AppLog.log("[live] source=\(name) channels=\(loaded.count)")
             for channel in loaded where seen.insert(channel.name + "|" + channel.url).inserted {
                 all.append(channel)
             }

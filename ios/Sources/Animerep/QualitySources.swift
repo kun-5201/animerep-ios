@@ -1461,7 +1461,10 @@ enum QualityLadder {
         case "newxfyun": return "橘子 4K-3"
         case "vod_1080": return "橘子蓝光"
         default:
-            if source.hasPrefix("cms-") { return "其他 CMS" }
+            if source.hasPrefix("cms-") {
+                let id = String(source.dropFirst(4))
+                return LibreTVSource.builtInSources.first { $0.id == id }?.name ?? "其他 CMS"
+            }
             return sourceCN.isEmpty ? source : JuziLineName.display(for: sourceCN)
         }
     }
@@ -1693,7 +1696,8 @@ enum QualityLadder {
         {
             jobs.append { await job.operation()?.candidate }
         }
-        for source in LibreTVSource.fallbackSources(excludingCurrent: currentSourceID).prefix(4) {
+        // 全部内置 CMS 源都进选线面板探查（用户定全部接入），并行跑。
+        for source in LibreTVSource.fallbackSources(excludingCurrent: currentSourceID) {
             let rung = cmsOtherID(source.id)
             if excluding.contains(rung) { continue }
             jobs.append {

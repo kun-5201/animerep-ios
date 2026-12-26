@@ -7,7 +7,7 @@ import Foundation
 /// 详情回 vod_play_url，格式是 $$$ 分线路、# 分集、$ 后是地址，
 /// 优先取含 .m3u8 的线路，兜底再从 vod_content 里提取 m3u8。
 ///
-/// 内置源共 17 条：魔都、电影天堂、360资源、iKun、自营（巨量，
+/// 内置源共 17 条（2026-12-26 夸克 61 站复测：新增暴风/极速/光速，删百度/U酷/速播）：魔都、电影天堂、360资源、iKun、自营（巨量，
 /// api.juliang.live）、豪华、优质、新浪、U酷、速播，另加夸克/TVBox
 /// 配置里 type0/1 已验活的 7 条（爱奇艺www、如意、虎牙、百度、
 /// 量子、非凡、红牛，2026-12-25 复测全链路活，与已有源去重后
@@ -25,30 +25,32 @@ enum LibreTVSource {
     /// 魔都排第一，默认首选。
     static let builtInSources: [LibreTVSourceInfo] = [
         LibreTVSourceInfo(id: "moduo", name: "魔都", baseURL: "https://www.mdzyapi.com/api.php/provide/vod"),
-        LibreTVSourceInfo(id: "dytt", name: "电影天堂", baseURL: "http://caiji.dyttzyapi.com/api.php/provide/vod/"),
+        LibreTVSourceInfo(id: "dytt", name: "电影天堂", baseURL: "https://api.dyttcj.com/api.php/provide/vod"),
         LibreTVSourceInfo(id: "zy360", name: "360资源", baseURL: "https://360zyzz.com/api.php/provide/vod"),
         LibreTVSourceInfo(id: "ikun", name: "iKun", baseURL: "https://ikunzyapi.com/api.php/provide/vod"),
         LibreTVSourceInfo(id: "juliang", name: "自营", baseURL: "https://api.juliang.live/api/provide/vod"),
         LibreTVSourceInfo(id: "haohua", name: "豪华", baseURL: "https://hhzyapi.com/api.php/provide/vod"),
         LibreTVSourceInfo(id: "youzhi", name: "优质", baseURL: "https://api.yzzy-api.com/inc/apijson.php"),
         LibreTVSourceInfo(id: "xinlang", name: "新浪", baseURL: "https://api.xinlangapi.com/xinlangapi.php/provide/vod"),
-        LibreTVSourceInfo(id: "uku", name: "U酷", baseURL: "https://api.ukuapi88.com/api.php/provide/vod"),
-        LibreTVSourceInfo(id: "subo", name: "速播", baseURL: "https://subocaiji.com/api.php/provide/vod"),
         // 夸克/TVBox type0/1 已验活 7 条（2026-12-25 复测，硬编码不拉外部配置）：
         LibreTVSourceInfo(id: "iqiyiwww", name: "爱奇艺www", baseURL: "https://www.iqiyizyapi.com/api.php/provide/vod/"),
         LibreTVSourceInfo(id: "ruyi", name: "如意", baseURL: "https://cj.rycjapi.com/api.php/provide/vod/"),
         LibreTVSourceInfo(id: "huya", name: "虎牙", baseURL: "https://www.huyaapi.com/api.php/provide/vod/"),
-        LibreTVSourceInfo(id: "baidu", name: "百度", baseURL: "https://api.apibdzy.com/api.php/provide/vod"),
         LibreTVSourceInfo(id: "liangzi", name: "量子", baseURL: "https://lzzyapi.com/api.php/provide/vod/"),
         LibreTVSourceInfo(id: "feifan", name: "非凡", baseURL: "http://ffzy.tv/api.php/provide/vod/"),
         LibreTVSourceInfo(id: "hongniu", name: "红牛", baseURL: "https://www.hongniuzy2.com/api.php/provide/vod/"),
+        // 夸克 61 站 2026-12-26 逐个复测新增全链路活 3 条：
+        LibreTVSourceInfo(id: "baofeng", name: "暴风", baseURL: "https://bfzyapi.com/api.php/provide/vod/"),
+        LibreTVSourceInfo(id: "jisu", name: "极速", baseURL: "https://jszyapi.com/api.php/provide/vod/"),
+        LibreTVSourceInfo(id: "guangsu", name: "光速", baseURL: "http://api.guangsuapi.com/api.php/provide/vod/"),
     ]
 
     /// 回落搜索 / 画质梯子“其他源” rung 的优先顺序（17 条全在）。
     static let fallbackSearchOrder: [String] = [
         "moduo", "dytt", "zy360", "ikun", "juliang",
-        "haohua", "youzhi", "xinlang", "uku", "subo",
-        "iqiyiwww", "ruyi", "huya", "baidu", "liangzi", "feifan", "hongniu",
+        "haohua", "youzhi", "xinlang",
+        "iqiyiwww", "ruyi", "huya", "liangzi", "feifan", "hongniu",
+        "baofeng", "jisu", "guangsu",
     ]
 
     /// 不进回落搜索的内置源 id（17 条全进回落，无例外）。
