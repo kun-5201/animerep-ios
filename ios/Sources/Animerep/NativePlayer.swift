@@ -171,7 +171,10 @@ struct BufferingOverlayView: View {
     }
 
     private var bufferingText: String {
-        let ahead = progress.bufferedAhead
+        // 估算秒数只在合理范围显示（v1.0.47）：>30 秒是估算
+        // 离谱（旧版显示过 120 秒），宁可只显示“缓冲中…”。
+        let rawAhead = progress.bufferedAhead
+        let ahead = rawAhead <= 30 ? rawAhead : 0
         if let percent = progress.bufferingPercent {
             return ahead >= 0.5
                 ? "缓冲中 \(Int(percent))% · 已缓存约 \(Int(ahead.rounded())) 秒"

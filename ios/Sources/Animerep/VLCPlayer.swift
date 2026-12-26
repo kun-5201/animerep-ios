@@ -159,6 +159,17 @@ final class VLCPlayer: NSObject, ObservableObject {
     // 进度真推进就清零。踢不活由 PlayerView 停滞监控超时回落。
     private var lastBufferKickDate = Date.distantPast
     private var bufferKickCount = 0
+    /// 本次 load/seek 后进度真推进过没有（v1.0.47）：缓冲提示
+    /// 以实际推进为准——libvlc 状态常停在 buffering、或迟迟不
+    /// 回 playing，进度明明在走提示还挂着（2026-12-26《火旺》
+    /// 00:08 播片头挂“缓冲中…已缓存约 120 秒”截图）。
+    private var hasAdvancedSinceLoad = false
+    private var lastBufferSuppressLogDate = Date.distantPast
+    /// 进度最近 1.5 秒内真推进过：正在播，绝不显示缓冲提示。
+    private var isAdvancingRecently: Bool {
+        hasAdvancedSinceLoad
+            && Date().timeIntervalSince(lastAdvanceDate) < 1.5
+    }
 
     /// 当前倍速（0.5–2.0）。play 时按它起播；暂停时只记下来。
     var playbackSpeed: Double = 1.0
@@ -286,6 +297,7 @@ final class VLCPlayer: NSObject, ObservableObject {
         lastAdvancePosition = clampedStart
         bufferKickCount = 0
         lastBufferKickDate = Date.distantPast
+        hasAdvancedSinceLoad = false
         // 新媒体：seek 防抖与缓存估算锚点重置（字节率是上一条线
         // 的，不带过来；锚点 readBytes 等新媒体首个轮询再定）。
         lastSeekTarget = nil
@@ -458,6 +470,7 @@ final class VLCPlayer: NSObject, ObservableObject {
         }
         lastAdvanceDate = Date()
         lastAdvancePosition = target
+        hasAdvancedSinceLoad = false
         // 缓存估算锚点重置到目标（旧位置的已下载量不算新位置的）。
         bufferAnchorTime = target
         bufferAnchorRead = nil
@@ -657,6 +670,11 @@ final class VLCPlayer: NSObject, ObservableObject {
                 lastAdvancePosition = seconds
                 lastAdvanceDate = Date()
                 bufferKickCount = 0
+                hasAdvancedSinceLoad = true
+                // 进度在推进就是播起来了，哪怕 libvlc 状态还没回
+                // playing（hasPlayed 靠它，停播误报/踢醒都看它）。
+                if !hasPlayedCurrentMedia { hasPlayedCurrentMedia = true }
+                if !isPaused, !isPlaying { isPlaying = true }
             } else if seconds < lastAdvancePosition - 2 {
                 // seek/缓冲重置让 time 掉回去：推进基准跟着掉，
                 // 但 lastAdvanceDate 不刷新，停滞判定照常计时。
@@ -673,13 +691,25 @@ final class VLCPlayer: NSObject, ObservableObject {
         // 进度停滞 >=2.5 秒（seek 后卡缓冲 time 不动那种）。
         // 暂停/报错/播完不算缓冲（中央提示不跟播放键打架）。
         let state = mediaPlayer.state
-        let stalled = state == .playing
-            && Date().timeIntervalSince(lastAdvanceDate) >= 2.5
+        let stallSeconds = Date().timeIntervalSince(lastAdvanceDate)
+        let stalled = state == .playing && stallSeconds >= 2.5
+        // v1.0.47：以实际推进为准。进度最近在推进就绝不算缓冲，
+        // 不管 libvlc 状态停在 buffering 还是 hasPlayed 没置上；
+        // 估算 ahead 再大也不参与这个判定。
+        let advancing = isAdvancingRecently
         let buffering = !isPaused && !isStoppedByUser
             && errorMessage == nil && mediaPlayer.media != nil
             && state != .ended && state != .error
+            && !advancing
             && (state == .opening || state == .buffering || stalled
                 || !hasPlayedCurrentMedia)
+        if advancing, !isPaused, errorMessage == nil,
+           state == .opening || state == .buffering
+               || !hasPlayedCurrentMedia,
+           Date().timeIntervalSince(lastBufferSuppressLogDate) >= 5 {
+            lastBufferSuppressLogDate = Date()
+            AppLog.log("[vlc] buffer-overlay suppressed advancing t=\(String(format: "%.1f", referencePosition)) state=\(state.rawValue) ctx=\(loadContext)")
+        }
         let ahead = max(0, bufferedEndEstimate - referencePosition)
         // 百分比是估算：已缓存秒数 ÷ network-caching 目标 6 秒。
         // v1.0.46：ahead 已达目标还卡着时不再封顶显示 99%——
@@ -693,7 +723,6 @@ final class VLCPlayer: NSObject, ObservableObject {
         // 2026-12-26《火旺》99%/已缓存 14 秒截图），主动 play()
         // 踢醒；每 6 秒最多一次、每段停滞最多 3 次，踢不活交给
         // PlayerView 停滞监控 30/40 秒超时回落换线。
-        let stallSeconds = Date().timeIntervalSince(lastAdvanceDate)
         if buffering, hasPlayedCurrentMedia, stallSeconds >= 5,
            ahead >= 3, bufferKickCount < 3,
            Date().timeIntervalSince(lastBufferKickDate) >= 6 {
@@ -710,7 +739,10 @@ final class VLCPlayer: NSObject, ObservableObject {
             duration: newDuration,
             bufferedEnd: newDuration > 0
                 ? min(bufferedEndEstimate, newDuration) : bufferedEndEstimate,
-            bufferedAhead: ahead,
+            // 估算顶到 30 秒上限 = 字节率明显低估、不可信：
+            // 秒数不显示（传 0，界面只显示“缓冲中…”），
+            // 进度条缓存段仍按钳制后的 bufferedEnd 画。
+            bufferedAhead: ahead >= 29.5 ? 0 : ahead,
             bufferingPercent: percent,
             isBuffering: buffering)
         // 视频尺寸起播后才有、换集换画质会变：变了就按当前比例重排画面。
@@ -782,8 +814,10 @@ final class VLCPlayer: NSObject, ObservableObject {
             if downloadedSeconds >= 0, downloadedSeconds < 3600 {
                 var end = bufferAnchorTime + downloadedSeconds
                 // network-caching 目标 6 秒，HLS 分片再大也有限；
-                // 估出领先 >120 秒多半是字节率低估，封顶防假满格。
-                end = min(end, referencePosition + 120)
+                // 估出领先 >30 秒多半是字节率低估（旧封顶 120 秒
+                // 直接显示“已缓存约 120 秒”，2026-12-26 截图），
+                // 钳到 30 秒，顶格的秒数在发布时隐藏不显示。
+                end = min(end, referencePosition + 30)
                 if duration > 0 { end = min(end, duration) }
                 end = max(end, referencePosition)
                 // 同一锚点内只往前走（分片突发下载的估算抖动不回退）。
@@ -867,11 +901,16 @@ extension VLCPlayer: VLCMediaPlayerDelegate {
             isPaused = true
         case .buffering:
             isBuffering = true
-            if !isPaused { progress.setBuffering(true) }
+            // 进度在推进时状态回调也不许把提示挂上（v1.0.47，
+            // 轮询同口径，以实际推进为准）。
+            if !isPaused, !isAdvancingRecently {
+                progress.setBuffering(true)
+            }
         case .opening, .esAdded:
             isBuffering = true
             // esAdded 是起播后瞬时状态，不闪缓冲提示；opening 才显示。
-            if mediaPlayer.state == .opening, !isPaused {
+            if mediaPlayer.state == .opening, !isPaused,
+               !isAdvancingRecently {
                 progress.setBuffering(true)
             }
         case .stopped:
